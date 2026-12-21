@@ -1,0 +1,10 @@
+{
+  "gates": {
+    "exam-counts-fresh": 0.4,
+    "nds-3d-pixels-fresh": 0.8,
+    "perf-baseline-tol": 1.9,
+    "render-determinism": 0.6
+  },
+  "round": 1755,
+  "total": 3.7
+}

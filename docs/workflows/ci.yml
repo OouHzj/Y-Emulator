@@ -1,0 +1,57 @@
+name: CI Build & Self-Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  linux-core-cli:
+    name: Linux · CMake Core + CLI Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (C++20)
+        run: cmake -S . -B build-cli -DCMAKE_BUILD_TYPE=Release -DYBUILD_SDL=OFF
+
+      - name: Build ycore & ycore-cli
+        run: cmake --build build-cli --parallel
+
+      - name: Run deterministic sample core smoke check
+        run: ./build-cli/ycore-cli --core md --rom gba/hmds-mddemo.bin --frames 60 --hash
+
+  windows-desktop:
+    name: Windows · MinGW-w64 Build + 14-Suite Self-Check
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MinGW-w64 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build hmds.exe (0-warning baseline)
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH
+          python tools/build.py
+
+      - name: Run built-in 14-suite self-check (no ROM required)
+        shell: pwsh
+        run: |
+          .\build\hmds.exe --version
+          .\build\hmds.exe --selfcheck
+
+      - name: Run NDS HD 2.0 6-suite verification
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH
+          python tools/nds_hd_check.py

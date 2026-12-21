@@ -1,0 +1,59 @@
+name: 🐛 Bug Report / 缺陷反馈
+description: 反馈崩溃、画面/音频异常、存档或界面问题
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢提交反馈！请先确认使用的是最新 Release 版本，并且**切勿上传或附带任何商业游戏 ROM 或官方 BIOS 文件**。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 运行平台 / Platform
+      options:
+        - Windows x64 (Desktop)
+        - Android (ARM64 / ARMv7)
+        - Linux / macOS (CLI / SDL2)
+    validations:
+      required: true
+  - type: dropdown
+    id: core
+    attributes:
+      label: 相关模拟核 / Core
+      options:
+        - NDS / NDS HD 2.0
+        - GBA
+        - GB / GBC
+        - SNES / SFC
+        - NES / FC
+        - Mega Drive (MD)
+        - PlayStation (PS1)
+        - Arcade (CPS1 / CPS2 / NeoGeo)
+        - Handheld / Micro (PCE / WSC / SMS / MSX / ZX / SS / N64 / DOS / J2ME)
+        - Frontend UI / Library / Settings
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本号与设备信息 / Version & Device
+      placeholder: "例如：v1.3.0 (R1911) · Windows 11 / vivo V2199A Android 14"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / Steps to Reproduce
+      placeholder: |
+        1. 打开 ...
+        2. 切换到 ...
+        3. 预期表现 vs 实际表现
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 自检或日志摘要 / Self-check or Log Output (可选)
+      description: 可运行 `hmds.exe --selfcheck` 或 `hmds.exe --export-log` 附上关键日志（不含任何 ROM 数据）
+      render: text

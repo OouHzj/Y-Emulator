@@ -1,0 +1,33 @@
+{
+  "_说明": "牧场物语精灵驿站 PC · 外壳主题（第 65 轮）。改这里即可调整外观与功能开关，无需重编译。",
+  "_颜色": "0xRRGGBB 或 \"#RRGGBB\"；深色方案为 iOS 深色模式配色",
+  "bg":        "0x0E1116",
+  "card":      "0x1B2028",
+  "cardHi":    "0x232935",
+  "text":      "0xF2F4F8",
+  "textDim":   "0x9AA4B2",
+  "accent":    "0x0A84FF",
+  "good":      "0x30D158",
+  "warn":      "0xFF9F0A",
+  "bad":       "0xFF453A",
+  "mono":      "0x7CFC9A",
+
+  "_尺寸": "圆角 / 留白（大留白是 iOS 观感的关键）",
+  "radius":    16,
+  "radiusSm":  10,
+  "pad":       18,
+  "barH":      44,
+  "fontSize":  15,
+
+  "_动画": "animMs=面板滑出时长；easing: 0=线性 1=缓出 2=弹性(回弹) 3=iOS(ease-out-cubic)",
+  "animMs":    220,
+  "easing":    3,
+
+  "_功能开关": "高自由度：每项都能启用/禁用",
+  "showBar":       true,
+  "showFps":       true,
+  "showCheatPage": true,
+  "allowThemeEdit": true,
+
+  "title": "牧场物语 · 精灵驿站"
+}

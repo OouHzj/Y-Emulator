@@ -1,0 +1,136 @@
+{
+  "nds-3d-fan/immediate": {
+    "bbox": [
+      116,
+      43
+    ],
+    "green": 1440,
+    "hash": "92CD8985",
+    "nz": 1440
+  },
+  "nds-3d-fan/retained": {
+    "bbox": [
+      116,
+      43
+    ],
+    "green": 3640,
+    "hash": "5CFA6D85",
+    "nz": 3640
+  },
+  "nds-3d-mix/immediate": {
+    "bbox": [
+      218,
+      72
+    ],
+    "blue": 2813,
+    "green": 2837,
+    "hash": "625ED4E5",
+    "nz": 5650
+  },
+  "nds-3d-mix/retained": {
+    "bbox": [
+      218,
+      72
+    ],
+    "blue": 5544,
+    "green": 2837,
+    "hash": "093EC0E5",
+    "nz": 8381
+  },
+  "nds-3d-quad/immediate": {
+    "bbox": [
+      117,
+      87
+    ],
+    "green": 5191,
+    "hash": "822ACD65",
+    "nz": 5191
+  },
+  "nds-3d-quad/retained": {
+    "bbox": [
+      117,
+      87
+    ],
+    "green": 10179,
+    "hash": "12F87625",
+    "nz": 10179
+  },
+  "nds-3d-quadseg/immediate": {
+    "bbox": [
+      147,
+      46
+    ],
+    "blue": 1002,
+    "green": 541,
+    "hash": "DEF449EA",
+    "nz": 2272,
+    "red": 476,
+    "yellow": 253
+  },
+  "nds-3d-quadseg/retained": {
+    "bbox": [
+      148,
+      46
+    ],
+    "blue": 1058,
+    "green": 541,
+    "hash": "8860EF89",
+    "nz": 3715,
+    "red": 1058,
+    "yellow": 1058
+  },
+  "nds-3d-seg/immediate": {
+    "bbox": [
+      218,
+      72
+    ],
+    "blue": 2813,
+    "green": 2837,
+    "hash": "625ED4E5",
+    "nz": 5650
+  },
+  "nds-3d-seg/retained": {
+    "bbox": [
+      218,
+      72
+    ],
+    "blue": 5544,
+    "green": 2837,
+    "hash": "093EC0E5",
+    "nz": 8381
+  },
+  "nds-3d-strip/immediate": {
+    "bbox": [
+      117,
+      87
+    ],
+    "blue": 5191,
+    "hash": "D86679C5",
+    "nz": 5191
+  },
+  "nds-3d-strip/retained": {
+    "bbox": [
+      117,
+      87
+    ],
+    "blue": 10179,
+    "hash": "D64479C5",
+    "nz": 10179
+  },
+  "nds-3d/immediate": {
+    "bbox": [
+      256,
+      137
+    ],
+    "hash": "6B2DA54D",
+    "nz": 21033
+  },
+  "nds-3d/retained": {
+    "bbox": [
+      256,
+      137
+    ],
+    "hash": "6B2DA54D",
+    "nz": 21033
+  }
+}

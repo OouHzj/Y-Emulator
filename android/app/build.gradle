@@ -1,0 +1,57 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'ou.zz.hsh'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "ou.zz.hsh"
+        minSdk 21
+        targetSdk 34
+        versionCode 1911
+        versionName "1.1911"
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
+        externalNativeBuild {
+            cmake { cppFlags '-std=c++20' }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path 'src/main/jni/CMakeLists.txt'
+            version '3.22.1'
+        }
+    }
+
+    // R1212b: release 签名。密钥库与密码**都不进仓库**：
+    //   keystore.properties 由构建脚本写在 ASCII 构建目录里（D:/ybuild/android）。
+    //   没有该文件时 signingConfig 为空 —— 仓库克隆出去不会因缺密钥而失败。
+    signingConfigs {
+        release {
+            def kp = new File(rootProject.projectDir, "keystore.properties")
+            if (kp.exists()) {
+                def props = new Properties()
+                kp.withInputStream { props.load(it) }
+                storeFile file(props["storeFile"])
+                storePassword props["storePassword"]
+                keyAlias props["keyAlias"]
+                keyPassword props["keyPassword"]
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            // debug 包只用于本机调试，**不作为分发产物**
+            debuggable true
+        }
+        release {
+            minifyEnabled false          // 不做混淆/加固 —— 混淆反而更像可疑软件
+            shrinkResources false
+            debuggable false             // 明确关闭，防止被当成可调试包
+            signingConfig signingConfigs.release
+        }
+    }
+}

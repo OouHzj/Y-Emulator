@@ -1,0 +1,6 @@
+// app.rc —— R1318h: 应用图标资源
+//   ID 1 = 主图标（Explorer / 任务栏 / Alt-Tab 都读它）
+1 ICON "app.ico"
+// R1909: offline library artwork. IDs are shared with home.cpp.
+101 RCDATA "library_meadow.png"
+102 RCDATA "library_scenes.png"

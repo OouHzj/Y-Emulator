@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 包名 ou.zz.hsh、应用名 Y 是硬要求；图标为自绘（参考 ChatGPT 风格，非复制） -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="ou.zz.hsh"
+    android:versionCode="{VERSION_CODE}"
+    android:versionName="{VERSION_NAME}">
+
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+    <uses-feature android:glEsVersion="0x00020000" android:required="false" />
+    <!-- R1212: 权限最小化。
+         删掉 MANAGE_EXTERNAL_STORAGE（原先重复声明两次）——
+         它是「所有文件访问」，属于最容易被判为恶意的一类权限。
+         现在：≤ Android 12 用 READ_EXTERNAL_STORAGE 做自动扫描（可审核的正常权限），
+         Android 13+ 用系统文件选择器（SAF），不申请任何宽存储权限。
+         本应用**不申请 INTERNET** —— 模拟器不需要联网。 -->
+    <!-- R1276: TV 支持 —— required=false 表示"支持但不强制" -->
+<uses-feature android:name="android.software.leanback" android:required="false" />
+<!-- R1276: **关键** —— TV 没有触摸屏；默认 required=true 会让应用在 TV 上装不了 -->
+<uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+<uses-permission android:name="android.permission.VIBRATE" />   <!-- R1273: normal 级，安装无提示 -->
+
+    <application
+        android:label="Y"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher"
+        android:hardwareAccelerated="true"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:name=".YActivity"
+            android:exported="true"
+            android:resizeableActivity="true"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <!-- R1276: TV 桌面入口 -->
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- R1237: 只读录屏 Provider。exported=false（外人不能直连）+
+             grantUriPermissions=true（只按 URI 授权） -->
+        <provider
+            android:name=".RecProvider"
+            android:authorities="ou.zz.hsh.rec"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+    </application>
+</manifest>

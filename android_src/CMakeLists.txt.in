@@ -1,0 +1,19 @@
+# ★ 第 156 轮：Android 端 CMake —— 直接复用桌面端的 src/core
+cmake_minimum_required(VERSION 3.22)
+project(ycore C CXX)   # R1211e: opm.c 是 C 源（Nuked-OPM），必须启用 C 语言
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# ★ 第 197 轮：源列表由 tools/build.py 的 SOURCES 生成（单一事实来源）
+set(YCORE_SOURCES
+{SOURCES}
+)
+
+add_library(ycore SHARED ${YCORE_SOURCES} {JNI_SOURCES})
+target_compile_options(ycore PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O3 -fomit-frame-pointer -fno-math-errno>)
+target_include_directories(ycore PRIVATE
+    ../../../../../src
+    ../../../../../src/core
+    ../../../../../src/core/md_m68k_cpu)
+target_link_libraries(ycore android log EGL GLESv2)

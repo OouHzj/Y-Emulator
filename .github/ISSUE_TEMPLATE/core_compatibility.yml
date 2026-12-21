@@ -1,0 +1,34 @@
+name: 🎮 Core Compatibility / 游戏与核心兼容性报告
+description: 反馈某款游戏在对应模拟核上的运行状态、帧率与图形/音频表现
+title: "[Compat]: "
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ **请勿分享、索要或上传任何商业游戏 ROM 链接或文件**，仅提供游戏名称、区域版本与实测现象即可。
+  - type: input
+    id: title
+    attributes:
+      label: 游戏名称与版本 / Game Title & Region
+      placeholder: "例如：Harvest Moon DS (J/U/CN)"
+    validations:
+      required: true
+  - type: dropdown
+    id: status
+    attributes:
+      label: 实测状态 / Status
+      options:
+        - Playable (全程可流畅游玩)
+        - In-Game (可进游戏但存在画面/音频/逻辑瑕疵)
+        - Menus / Intro (仅能进菜单或片头)
+        - Nothing / Crash (黑屏或闪退)
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: 设备、倍率设置与现象详情 / Details
+      placeholder: 记录运行平台、高清倍率（1×–6×）、实测帧率及遇到的具体问题…
+    validations:
+      required: true

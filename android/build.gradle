@@ -1,0 +1,4 @@
+// ★ 第 156 轮：Android 端（应用名 Y，包名 ou.zz.hsh）
+plugins {
+    id 'com.android.application' version '8.5.2' apply false
+}

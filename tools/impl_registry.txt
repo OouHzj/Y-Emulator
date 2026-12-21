@@ -1,0 +1,12 @@
+# R1433: audio-implementation registry (tools/impl_registry.txt)
+# 格式：类名 | 状态(live/reference/deprecated) | 理由（必须写调用点或取代者），一行一条
+#
+# ★ 本轮建立它的原因：R1427–R1432 我写了六轮 SfcDsp，从没查过 SFC 核里
+#   是否已有 DSP —— 结果 sdsp.h/SDSP（R109）早就存在**且已接线**（SPC700::dsp，
+#   $F2/$F3 直接转发 dsp.Write），我的 SfcDsp 是一套没人调用的平行实现。
+#   这条登记表就是为了让"活着还是死了"必须被写出来。
+
+GbApu | live | GB 四声道 APU，gb.cpp 每帧 ApuClock() 驱动，--gb-loudness-exam 9 条 | snd.Tick
+GbaSound | live | GBA 四声道，gba.cpp IoWrite 0x060-0x0A6 转发，--gba-loudness-exam 8 条 | snd.IoWrite
+SDSP | live | SFC 的 S-DSP（R109）：SPC700::dsp 成员，$F3 写入直接 dsp.Write(dspAddr,v) | dsp.Write
+AudioDsp | live | 跨平台 48kHz 音频重采样/DC阻断/软限幅/DRC 无锁管线（R1809，AAudioOut 调用，--android-audio-exam 32 条） | dsp_.ProcessAndPush

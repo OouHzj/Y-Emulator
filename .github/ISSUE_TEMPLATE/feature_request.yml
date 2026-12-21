@@ -1,0 +1,29 @@
+name: ✨ Feature Request / 功能建议
+description: 提出新功能、新画质/操控特性或体验优化想法
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: 所属模块 / Area
+      options:
+        - NDS HD 2.0 / 2K 渲染与图集工具
+        - Windows 现代桌面游戏库
+        - Android 移动端界面与操控
+        - 模拟核心 / 音频 / 金手指
+        - 构建系统 / 文档 / 跨平台支持
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你想解决什么痛点？ / Motivation
+      placeholder: 清晰描述使用场景与期望达成的体验…
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议方案或参考 / Proposed Solution (可选)
+      placeholder: 如果你有具体设计思路或交互方案，欢迎写在这里。

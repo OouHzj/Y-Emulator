@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 🌐 官方网站与 2K 交互体验 / Official Website
+    url: https://oouhzj.github.io/Y-Emulator/
+    about: 查看 18 核特性展示、真机性能实测与 NDS HD 2.0 实时对比滑块
+  - name: 📖 用户手册与常见问题 / User Guide & FAQ
+    url: https://github.com/OouHzj/Y-Emulator/blob/main/docs/FAQ.md
+    about: 提问前请先查阅高频问题解答与兼容性说明
