@@ -91,11 +91,11 @@ const char* CoreForPath(const std::string& path)
 
 void Usage()
 {
-    printf("ycore-cli —— 跨平台无窗口核心运行器（★ R158）\n"
-           "用法：\n"
-           "  ycore-cli --rom <卡带> [--core <id>] [--frames N] [--shot out.bmp] [--hash]\n"
+    printf("ycore-cli -- Cross-platform headless core runner\n"
+           "Usage:\n"
+           "  ycore-cli --rom <rom> [--core <id>] [--frames N] [--shot out.bmp] [--hash]\n"
            "  ycore-cli --selftest\n"
-           "核心 id：nds gba gb nes md pce wsc sfc\n");
+           "Core IDs: nds gba gb nes md pce wsc sfc psx sms msx zx dos n64 ss cps1 cps2 neogeo\n");
 }
 
 int SelfTest()

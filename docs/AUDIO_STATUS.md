@@ -1,36 +1,37 @@
-# 音频实现状态（R1781 复核，与 `tools/probe_matrix.py` 实算一致）
+# 音频子系统说明 · Audio Architecture & Status
 
-> 本表与 `tools/probe_matrix.py` 的 `audio_impl_cores()` 及 `tools/regress.py` 实测考卷保持同步：
-> 「音频实现」对应真实运行的音频核心/输出环；「响度考卷」对应 `EXAMS` 中已注册的 `--<核>-loudness-exam`（SFC 对应 `--sfc-sdsp-*` 111 条）。
+本文档汇总 Y-Emulator 音频输出管线与各模拟核心的音频实现范围。
 
-| 核 | 音频实现 | 响度考卷 | 说明 |
-|---|---|---|---|
-| nds | 有 | 有 | `--nds-loudness-exam` + `--nds-spu-exam`（50 条） |
-| gba | 有 | 有 | 实现：`GbaSound`（`gba_sound.cpp`，含 Sound2 IO/Wave RAM/FIFO A&B 32 位）；`--gba-loudness-exam` + `--gba-audio-exam`（38 条） |
-| gb | 有 | 有 | 实现：`GbApu`（`gb_sound.cpp`）；`--gb-loudness-exam` |
-| nes | 有 | 有 | `--nes-loudness-exam` + `--nes-dmc-exam` |
-| md | 有 | 有 | `--md-loudness-exam`（18 条，含 YM2612 DAC 混音/声像与 `EG_RELEASE` 尾音）+ YM2612/PSG 考卷 |
-| pce | 有 | 有 | `--pce-loudness-exam` + ADPCM/PSG 考卷 |
-| wsc | 有 | 有 | `--wsc-loudness-exam` + `--wsc-snd-full-exam` |
-| sfc | **有** | **是**（`--sfc-sdsp-*` 九个考卷共 **111** 条） | 唯一音频实现 = `sdsp.h`/`SDSP`（R109 接线）。平行实现 `SfcDsp` 已于 R1445 **删除**（断言先行移植，见 `tools/impl_registry.txt`） |
-| n64 | 有 | 有 | `--n64-loudness-exam`（13 条）+ `--n64-audio-exam`（11 条） |
-| ss | 有 | 有 | `--ss-loudness-exam`（10 条），SCSP 最小通路 |
-| cps1 | 有 | 有 | `--cps1-loudness-exam`（8 条）+ OKI6295 / YM2151 |
-| cps2 | 有 | 有 | QSound 16 通道立体声 ADPCM；`--cps2-loudness-exam`（12 条）+ `--cps2-qsound-exam`（7 条） |
-| neogeo | 有 | 有 | YM2610 4ch 立体声 FM（含自反馈/4 通道独立声像）+ ADPCM-A/B；`--neogeo-loudness-exam`（12 条） |
-| msx | 有 | 不适用 | PSG 输出（`--msx-audio`） |
-| zx | 有 | 不适用 | Beeper 输出（`--zx-audio`） |
-| dos | 有 | 不适用 | PC Speaker（`--dos-spk-exam` 8 条） |
-| java | 无 | 不适用 | J2ME 运行环境，无独立硬件音源 |
-| psx | 有 | 有 | `--psx-loudness-exam` + SPU 考卷 |
+---
 
-## 结论（R1816 复核）
+## 一、统一跨平台音频后处理管线 (`AudioDsp`)
 
-1. **硬件音频核响度基线 100% 闭环**：全部 14 个独立硬件音频核（`nds/gba/gb/nes/md/pce/wsc/sfc/n64/ss/cps1/cps2/neogeo/psx`）均已具备实跑音频输出与响度/DSP 基线考卷，缺口为 **0**。
-2. **跨平台统一音频后处理管线**：R1809 新增 `AudioDsp`（`src/core/audio_dsp.h/.cpp`，含无锁 `AudioRing`、48 kHz 有状态线性重采样、一阶高通 DC 阻断、软限幅器、±0.5% DRC 动态时钟微调与欠载淡出），已接入 Android 原生 AAudio 低延迟后端（`android_src/jni/aaudio_out.cpp`）并通过 `--android-audio-exam` 32 条红绿双验。
-3. **非独立音频硬件/简易音源核**：`msx`/`zx`/`dos` 已有 `--*-audio`/`--dos-spk-exam` 覆盖；`java` 无独立音频硬件。
-4. 覆盖矩阵总缺口（含死寄存器/跨核配对维度）：**18**（基线 18，见 `python tools/probe_matrix.py`）。
+所有核心产生的 PCM 样本经 `src/core/audio_dsp.{h,cpp}` 统一后处理后送往平台后端：
+- **无锁环形缓冲（`AudioRing`）**：解耦模拟主线程与音频回调线程；
+- **48 kHz 有状态线性重采样**：统一不同主机原生采样率（32,768 Hz / 44,100 Hz / 48,000 Hz）；
+- **一阶高通 DC 阻断 + 软限幅器**：消除直流偏置与多通道爆音削波；
+- **动态时钟微调（±0.5% DRC）与欠载淡出**：平滑帧率轻微抖动，避免卡顿爆鸣；
+- **平台输出后端**：Windows 使用原生 `waveOut`，Android 使用低延迟原生 **AAudio**（`android_src/jni/aaudio_out.cpp`）。
 
-## 为什么要把「缺考卷」与「缺实现」分开
+---
 
-「缺考卷」是一轮能补的事；「缺实现」是多轮硬件建模工作。把两者分开统计，才能在 W2 阶段精准投入到 `neogeo` YM2610 与 `cps2` QSound 输出环上。
+## 二、各核心音频实现清单
+
+| 核心 | 音频实现模块 | 实现来源 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **NDS** | 16 通道 SPU（PCM8 / PCM16 / IMA-ADPCM / PSG / 噪声） | 自研 | 含独立 SPU 单元验证 |
+| **GBA** | `GbaSound`（`src/core/gba_sound.cpp`） | 自研 | DirectSound FIFO A/B 32 位立体声 + 4 通道 PSG |
+| **GB / GBC** | `GbApu`（`src/core/gb_sound.cpp`） | 自研 | 4 通道脉冲/波形/噪声 |
+| **NES** | APU 5 通道（含 DMC） | 自研 | 独立音频与 DMC 断言 |
+| **SNES / SFC** | `SPC700` + `SDSP`（`src/core/spc700.cpp`, `src/core/sdsp.cpp`） | 自研 | 8 通道 BRR 采样、包络、高斯插值与回声 |
+| **MD** | YM2612 FM + SN76489 PSG（`src/core/md_snd.cpp`） | 自研 | 含 DAC 混音、声像与包络释放路径 |
+| **PS1** | SPU 24 通道 ADPCM + 混响（`src/core/psx_spu.cpp`） | 自研 | 含 ADPCM 解码与混响单元验证 |
+| **PCE** | 6 通道波形音源 + ADPCM | 自研 | 基础波形合成与音量控制 |
+| **WSC** | 4 通道波形 / 扫频 / 语音 / 噪声 | 自研 | 完整寄存器读写与混音 |
+| **CPS1** | YM2151 FM + OKI6295 ADPCM | **Nuked-OPM v1.0** (`src/core/opm.c`, LGPL-2.1+) + 自研 OKI 适配 | 详见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) |
+| **CPS2** | QSound 16 通道立体声 ADPCM | 自研 | 基础混音与声像路径 |
+| **NeoGeo** | YM2610 4 通道 FM + ADPCM-A/B | 自研 | 基础 FM 与 ADPCM 通道 |
+| **SS** | SCSP 最小音频通路 | 自研 | 实验级演示音频输出 |
+| **N64** | 基础 AI/PCM 演示音频 | 自研 | 实验级演示音频输出 |
+| **SMS / MSX / ZX / DOS** | SN76489 / AY-3-8910 / Beeper / PIT 通道 2 PC Speaker | 自研 | 简易硬件音源输出 |
+| **J2ME** | 无独立硬件音源 | — | 仅 JVM / MIDP 运行环境 |

@@ -5,89 +5,103 @@
 <h1>Y-Emulator</h1>
 
 <p>
-  <strong>零第三方模拟核心依赖 · 从零手写的跨平台 C++20 多机种复古游戏模拟器</strong><br />
-  <sub>18 大经典主机/掌机/街机/微机核心 + J2ME · Windows &amp; Android 旗舰双端 · NDS HD 2.0 2K 绘本渲染引擎</sub>
+  <strong>跨平台 C++20 多机种复古游戏模拟器</strong><br />
+  <sub>统一多核心架构（18 经典平台 + J2ME）· Windows &amp; Android 原生双端 · NDS HD 2.0 外置 2K 显示层引擎</sub>
 </p>
 
 <p>
   <a href="README.md"><strong>简体中文</strong></a> &nbsp;·&nbsp;
   <a href="README_EN.md">English</a> &nbsp;·&nbsp;
-  <a href="https://oouhzj.github.io/Y-Emulator/">官方网站</a> &nbsp;·&nbsp;
+  <a href="https://oouhzj.github.io/Y-Emulator/">项目主页</a> &nbsp;·&nbsp;
   <a href="https://github.com/OouHzj/Y-Emulator/releases">下载发行版</a> &nbsp;·&nbsp;
-  <a href="docs/USER_GUIDE.md">用户手册</a>
+  <a href="docs/USER_GUIDE.md">用户手册</a> &nbsp;·&nbsp;
+  <a href="THIRD_PARTY_NOTICES.md">第三方开源署名</a>
 </p>
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-10B981?style=for-the-badge" alt="License GPL-3.0" /></a>
-  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Version-v1.3.0_(R1911)-0EA5E9?style=for-the-badge" alt="Version v1.3.0" /></a>
+  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.3.1-0EA5E9?style=for-the-badge" alt="Release v1.3.1" /></a>
+  <a href="https://github.com/OouHzj/Y-Emulator/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/OouHzj/Y-Emulator/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
   <img src="https://img.shields.io/badge/Cores-18_%2B_J2ME-14B8A6?style=for-the-badge" alt="18 Cores + J2ME" />
-  <img src="https://img.shields.io/badge/C%2B%2B20-Zero_Core_Deps-6366F1?style=for-the-badge" alt="C++20 Zero Core Deps" />
-  <img src="https://img.shields.io/badge/Platforms-Win64_%7C_Android_%7C_Linux_%7C_macOS-1F2937?style=for-the-badge" alt="Platforms" />
-  <img src="https://img.shields.io/badge/Regression_Gates-497_Passing-22C55E?style=for-the-badge" alt="497 Regression Gates" />
+  <img src="https://img.shields.io/badge/C%2B%2B20-Win64_%7C_Android_%7C_Linux-1F2937?style=for-the-badge" alt="Platforms" />
 </p>
 
 </div>
 
 ---
 
-> 🌱 **持续演进**：此版本不会是最终版，项目会保持缓慢、稳定的持续更新。
+> 🌱 **持续更新说明**：此版本不会是最终版，项目会保持缓慢、稳定的持续更新。
 
-## ✨ 为什么选择 Y-Emulator？
+## ✨ 项目简介
 
-**Y-Emulator**（简称 **Y**）是一套历时 **1,900+ 工程迭代**、从底层 CPU / PPU / SPU 到双端现代 UI 全线自研的多机种复古模拟器项目。它不封装 libretro、不套壳现有核心，坚持**纯净 C++20 零第三方模拟库依赖、硬件级测试驱动验证与原生端流畅体验**：
+**Y-Emulator**（简称 **Y**）是一套面向 Windows、Android 与 Linux/macOS 的 C++20 多机种复古游戏模拟器工程。项目以统一的核心接口（`IEmulatorCore` / `yeng`）驱动多种主机、掌机、街机与微机模拟核心，并提供轻量无外部 UI 框架依赖的 Windows 桌面端、Android 移动端及跨平台命令行运行器。
 
-- 🎮 **18 核 + J2ME 统一自研架构**：一套核心代码同时驱动 Windows 桌面端、Android 旗舰移动端及 Linux/macOS CLI，覆盖 NDS、GBA、GB/GBC、NES、SNES/SFC、MD、PS1、Saturn、N64、PCE、WSC、SMS、CPS1、CPS2、NeoGeo、MSX、ZX Spectrum、DOS 及 J2ME（MIDP）。
-- 🎨 **NDS HD 2.0 外置 2K 绘本渲染引擎**：独创零侵入显示层替换架构——支持 1×–6×（最高单屏 `1536×1152`）输出、BG0–3 扩调 256 色背景与 OAM 精灵全图层识别、16K 高速图集（`atlas.txt`）、帧内写代数缓存与行级连续合并零冗余 2D 跳过，**ROM、原生 VRAM 与存档保持 100% 逐字节一致**。
-- 🖥️ **现代 Win64 桌面端（零框架依赖）**：基于纯 Win32 + GDI+ 打造的暗色翡翠青游戏库，支持原路径多选导入、瞬时搜索、收藏/标签、宽窄屏自适应、只读 2K 图集探测、游戏内玻璃悬浮顶栏（实时命中率）与暂停菜单、XInput 手柄、倒带、即时存档与内置金手指引擎。
-- 📱 **旗舰 Android 端（纯 Java + JNI + OpenGL ES）**：36 模块零第三方 UI 库精工打造，OpenGL ES 硬件渲染与着色器滤镜（Sharp Bilinear / CRT / LCD / Vibrant）、AAudio 低延迟音频、120Hz 硬件 PPU 子帧插值、分机种自适应虚拟手柄、自由屏幕拖拽、合盖/零权限吹麦/RTC 时钟、离线金手指库、实时内存搜索与 **2K 图集开局自动加载**。
-- 🧪 **497 项自动化回归闸门**：包含 1,490,200 条 65816 外部 CPU 语料对拍、3,000 条 SPC700 对拍、18 核独立自研考卷 ROM、黄金显存双哈希防漂移与存档字段零破坏守门，**0 编译器告警**基线。
-- 🔒 **纯净、离线、零遥测**：不联网、不收集数据、不申请麦克风/定位/通讯录等冗余权限，所有功能 100% 本地闭环。
+核心特性：
+- 🎮 **多机种统一架构（18 个平台核 + J2ME）**：覆盖 NDS、GBA、GB/GBC、NES、SNES/SFC、MD、PS1、Saturn、N64、PCE、WSC、SMS、CPS1、CPS2、NeoGeo、MSX、ZX Spectrum、DOS 与 J2ME（MIDP）。绝大多数核心逻辑、音频 DSP 与双端外壳为本项目独立编写，同时在 68000 CPU、YM2151 音频与浮点支持中如实集成了成熟开源组件（见下方 [第三方开源组件清单](#-第三方开源组件与许可证)）。
+- 🎨 **NDS HD 2.0 外置 2K 显示层替换引擎**：支持 NDS 双屏 1×–6×（最高单屏 `1536×1152`）外置高清图集替换，覆盖 BG0–3（含 256 色扩展调色板）与 OAM 精灵、16K 高速分页图集（`atlas.txt`）、ROM 指纹严格隔离、帧内写代数缓存与全不透明 2K 块零冗余 2D 跳过，**绝不改写原始 ROM、原生 VRAM 与存档数据**。
+- 🖥️ **现代 Win64 桌面端**：基于原生 Win32 + GDI+ 实现暗色翡翠青游戏库，支持原路径多选导入（兼容中文与空格路径）、搜索、平台筛选、收藏与标签、只读 2K 图集探测、游戏内半透明悬浮顶栏（实时显示倍率与命中率）、XInput 手柄、倒带、即时存档、内置 Action Replay 金手指与内存搜索。
+- 📱 **原生 Android 移动端**：36 模块纯 Java 界面 + JNI + OpenGL ES 硬件着色器（Sharp Bilinear / CRT / LCD / Vibrant）+ AAudio 低延迟音频、自适应虚拟手柄、自由双屏拖拽、零权限软件吹麦、离线金手指与 **2K 图集开局自动加载**。
+- 🧪 **可复现的干净克隆验证与边界安全测试**：提供基于 CMake / CTest 的跨平台构建与验证脚本 [`tools/ci_report.py`](tools/ci_report.py)，在干净克隆环境中即可独立复现编译、17 个内置开源夹具的确定性哈希、畸形 ROM/压缩包/存档/DOS 沙箱安全测试（`ycore-safety-test`）以及 Win64 14 项无 ROM 自检，明确区分通过、跳过与未实测项。
+- 🔒 **离线本地优先**：零遥测、零统计上报、不申请麦克风/定位/通讯录等无关权限，沙箱边界与限制详见 [`SECURITY.md`](SECURITY.md)。
 
 ---
 
-## 🖼️ 双端界面与 2K 绘本画廊
+## 📦 第三方开源组件与许可证
 
-### Windows 现代游戏库 & Android 旗舰真机端
+本项目整体基于 [**GNU General Public License v3.0 (GPL-3.0)**](LICENSE) 开源发布，并在 `src/core/` 中集成了以下第三方开源组件（完整版权声明与许可证条款见 [**THIRD_PARTY_NOTICES.md**](THIRD_PARTY_NOTICES.md)，发行版压缩包内同步附带）：
+
+| 组件 | 版本 | 作者 / 版权 | 许可证 | 源码位置 | 用途 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Musashi** | 4.60 | Karl Stenerud | MIT License | `src/core/md_m68kcpu.cpp`、`src/core/md_m68k_cpu/*` 等 | MD / CPS1 / CPS2 / NeoGeo 的 68000 CPU 模拟 |
+| **MAME `m68kmmu.h`** *(随 Musashi 附带)* | — | R. Belmont; Nicola Salmoria & MAME Team | BSD-3-Clause / GPL-2.0+ *(上游 MAME 协议)* | `src/core/m68kmmu.h` | Musashi 680x0 核心内部包含的 PMMU 辅助头 |
+| **Nuked-OPM** | 1.0 | Nuke.YKT | LGPL-2.1-or-later | `src/core/opm.c`、`src/core/opm.h` | CPS1 的 Yamaha YM2151 FM 音频芯片模拟 |
+| **Berkeley SoftFloat** *(随 Musashi FPU 附带)* | Release 2b | John R. Hauser (ICSI / UC Berkeley) | SoftFloat 2b Permissive Notice | `src/core/softfloat/*` | Musashi 68881/68040 浮点运算支持 |
+
+---
+
+## 🖼️ 双端界面与 2K 图集画廊
+
+### Windows 现代游戏库 & Android 真机端
 
 <table>
   <tr>
     <td width="50%" align="center">
       <img src="assets/desktop-library.png" alt="Windows 现代 GDI+ 游戏库" width="100%" /><br />
-      <sub><strong>Win64 现代 GDI+ 游戏库</strong> · Hero 横幅、原路径导入、高清图集一键开关</sub>
+      <sub><strong>Win64 现代 GDI+ 游戏库</strong> · 原路径导入、搜索筛选与高清图集开关</sub>
     </td>
     <td width="50%" align="center">
       <img src="assets/android-home.png" alt="Android 横屏游戏大厅" width="100%" /><br />
-      <sub><strong>Android 旗舰横屏大厅</strong>（vivo V2199A 实拍）· 搜索、平台筛选与排序</sub>
+      <sub><strong>Android 横屏大厅</strong>（vivo V2199A 实拍）· 搜索、平台筛选与排序</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/android-2k-live.png" alt="Android 真机 4x 1K 2K 绘本实拍" width="100%" /><br />
-      <sub><strong>Android 真机 4× 1K 实时 2K 绘本渲染</strong> · 实测 59.9 FPS（P95 15.66 ms）</sub>
+      <img src="assets/android-2k-live.png" alt="Android 真机 4x 1K 2K 图集实拍" width="100%" /><br />
+      <sub><strong>Android 真机 4× (1K) 实时高清渲染</strong> · 本机实测 59.9 FPS（P95 15.66 ms）</sub>
     </td>
     <td width="50%" align="center">
       <img src="assets/android-timing.png" alt="Android NDS 专属工具与帧时监控" width="100%" /><br />
-      <sub><strong>NDS 专属工具面板</strong> · 开局自动加载、自动升档、实时命中率与 P95 帧时监控</sub>
+      <sub><strong>NDS 专属工具面板</strong> · 开局自动加载、自动升档、实时命中率与 P95 帧时</sub>
     </td>
   </tr>
 </table>
 
-### NDS HD 2.0 · 2K（6×）绘本实机前后对比（左：原生 / 右：外置 2K 图集）
+### NDS HD 2.0 · 6× (2K) 实机对比（左：原生 / 右：外置 2K 图集）
 
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="assets/hd2k-tent-compare.png" alt="NDS HD 2.0 忘忧谷彩绘大帐篷 6x 对比" width="100%" /><br />
-      <sub><strong>野外场景全图层 6× 绘本重制</strong> · 地面、植被、帐篷与角色精灵无缝融色</sub>
+      <img src="assets/hd2k-tent-compare.png" alt="NDS HD 2.0 野外场景 6x 对比" width="100%" /><br />
+      <sub><strong>野外场景全图层 6× 替换</strong> · 背景图层与角色精灵无侵入叠加</sub>
     </td>
     <td width="50%" align="center">
-      <img src="assets/hd2k-bag-compare.png" alt="NDS HD 2.0 手绘背包农具与农舍 6x 对比" width="100%" /><br />
-      <sub><strong>OAM 精灵与 UI 矢量重建</strong> · 手绘农具图标、侧栏按钮与高对比矢量数字</sub>
+      <img src="assets/hd2k-bag-compare.png" alt="NDS HD 2.0 背包农具与农舍 6x 对比" width="100%" /><br />
+      <sub><strong>OAM 精灵与 UI 替换</strong> · 高清图标、侧栏按钮与字体替换</sub>
     </td>
   </tr>
 </table>
 
-> 💡 想亲自拖拽滑块对比原生画质与 2K 绘本重制？欢迎访问交互式体验页 👉 [**Y-Emulator 官方网站**](https://oouhzj.github.io/Y-Emulator/#hd-showcase)
+> 💡 可在项目主页体验交互式滑块对比 👉 [**Y-Emulator 项目主页**](https://oouhzj.github.io/Y-Emulator/#hd-showcase)
 
 ---
 
@@ -95,25 +109,25 @@
 
 ```mermaid
 flowchart TB
-    subgraph Cores["核心模拟层 · C++20 零第三方依赖 (src/core/)"]
+    subgraph Cores["核心模拟层 · C++20 (src/core/)"]
         direction LR
         C1["掌机核<br/>NDS · GBA · GB/GBC · WSC"]
-        C2["家用机核<br/>NES · SFC/SNES · MD · PCE · SMS · PS1 · SS · N64"]
-        C3["街机 & 微机 & JVM<br/>CPS1 · CPS2 · NeoGeo · MSX · ZX · DOS · J2ME"]
+        C2["家用机核<br/>NES · SFC/SNES · MD(Musashi) · PCE · SMS · PS1 · SS · N64"]
+        C3["街机 / 微机 / JVM<br/>CPS1(Musashi+Nuked-OPM) · CPS2 · NeoGeo · MSX · ZX · DOS · J2ME"]
     end
 
     subgraph Engine["统一引擎总线 (yeng)"]
         direction LR
         V["视频管线<br/>帧同步 · 硬件 PPU 子帧插值"]
-        HD["NDS HD 2.0 渲染层<br/>ROM指纹隔离 · 16K 图集 · 零冗余 2D 跳过<br/>(永不污染原生 VRAM 与存档)"]
+        HD["NDS HD 2.0 渲染层<br/>ROM指纹隔离 · 16K 图集 · 零冗余 2D 跳过<br/>(不修改原生 VRAM 与存档)"]
         A["48kHz AudioDsp<br/>立体声混音 · 柔性限幅 · 重采样"]
-        S["确定性状态与辅助<br/>即时存档 · 倒带 · 金手指引擎 · 内存扫描"]
+        S["状态与辅助<br/>即时存档 · 倒带 · 金手指 · 内存扫描"]
     end
 
     subgraph Shells["跨平台原生外壳"]
         direction LR
         W["Windows x64 桌面端<br/>Win32 + GDI+ 游戏库<br/>waveOut / XInput"]
-        M["Android 旗舰端<br/>36 模块纯 Java + JNI<br/>OpenGL ES + AAudio"]
+        M["Android 移动端<br/>36 模块纯 Java + JNI<br/>OpenGL ES + AAudio"]
         L["Linux / macOS<br/>CMake 无头 CLI<br/>+ 可选 SDL2 外壳"]
     end
 
@@ -123,62 +137,80 @@ flowchart TB
 
 ---
 
-## 🎯 18 核 + J2ME 支持矩阵
+## 🎯 核心状态与诚实边界
 
-> Y-Emulator 秉持**完全透明、有一说一**的工程文化：商业卡带兼容性因游戏硬件特性差异极大，各核心当前状态与实证边界均记录于 [CORE_VERDICTS.md](docs/CORE_VERDICTS.md) 与 [COMPAT.md](docs/COMPAT.md)。
+> **重要提醒**：各核心目前处于不同开发阶段。干净克隆中内置的 17 个极简开源夹具 ROM 用于验证核心编译、启动与确定性帧输出，**不等于对商业游戏具备广泛兼容性**。完整分层、第三方组件标注与已知限制详见 [CORE_VERDICTS.md](docs/CORE_VERDICTS.md) 与 [COMPAT.md](docs/COMPAT.md)。
 
-| 类别 | 核心 | 架构亮点 | 自动化考卷 / 验证方式 |
-| :--- | :--- | :--- | :--- |
-| **掌机** | **NDS** | ARM9/ARM7 双核、2D 双引擎、软光栅 3D（最高 3×）、SPU 16 通道、**NDS HD 2.0 1×–6× 外置 2K 引擎** | `nds-guard` 黄金双哈希 + 2D 154 条 + 3D 217 条 |
-| **掌机** | **GBA** | ARM7TDMI、HLE BIOS、Mode 0–5 全模式、4 通道 DMA、DirectSound A/B + PSG 立体声 | GBA 独立夹具 ROM 85+ 断言 + 商业游戏实机验证 |
-| **掌机** | **GB / GBC** | LR35902、MBC1/3/5、四模式 STAT 中断、4 通道 PSG、经典四色调色板 | GB 硬件自检 ROM + 渲染与音频考卷 |
-| **掌机** | **WonderSwan (WSC)** | NEC V30MZ、纵横双屏、4 通道波形/扫频/语音/噪声音源、256KB SRAM | WSC 音频/SRAM 往返考卷 |
-| **家用机** | **SNES / SFC** | 65816 全 256 指令、BG Mode 0–7 仿射、GDMA/HDMA、SPC700 + S-DSP 完整音源 | 1,490,199/1,490,200 外部 65816 语料 + 3,000/3,000 SPC700 |
-| **家用机** | **NES / FC** | 6502、PPU 逐扫描线、APU 5 通道、Mapper 0/1/2/3/4 (MMC3) | NES CPU/PPU/Mapper 独立考卷 |
-| **家用机** | **Mega Drive (MD)** | 68000 + Z80、VDP 精灵与滚动、YM2612 FM + SN76489 PSG | MD VDP / IRQ / 音频链路 / SRAM 考卷 |
-| **家用机** | **PC Engine (PCE)** | HuC6280、VDC 图形芯片、6 通道波形音源 | PCE 演示 ROM 与自检考卷 |
-| **家用机** | **Master System (SMS)** | Z80、VDP Mode 4、PSG 音源 | SMS 独立绘屏考卷 |
-| **家用机** | **PlayStation (PS1)** | MIPS R3000A、GTE 几何变换、GPU 2D/3D、SPU 24 通道 ADPCM + 混响 | 9 组 PSX 考卷共 **214 条**断言 |
-| **家用机** | **Sega Saturn (SS)** | SH-2、SCU DMA、VDP1/VDP2、SCSP 音源（演示验证级） | SS 独立演示 ROM 与 DMA/IRQ 考卷 |
-| **家用机** | **Nintendo 64 (N64)** | MIPS III CPU + 基础音频/帧缓冲演示（实验级） | N64 CPU 41 条考卷 |
-| **街机** | **CPS1 / CPS2 / NeoGeo** | 68000 + Z80、YM2151 / QSound / YM2610 响度验证、卷轴精灵图层 | 独立演示 ROM + 音频响度闸门 |
-| **微机** | **MSX1 / ZX Spectrum 128K** | Z80、TMS9918 / AY-3-8910 PSG、TAP/SNA/Z80 磁带与快照装载 | MSX / ZX 音频、端口与快照考卷 |
-| **微机** | **DOS (8086)** | 8086 CPU、`.COM` + `.EXE(MZ)` 重定位、只读沙箱 INT 21h（实验级） | DOS 111 条指令与文件 I/O 考卷 |
-| **移动端** | **J2ME (JVM / MIDP)** | 自研 `.class` 解析器、JAR/ZIP、JVM 解释器、RMS RecordStore（实验级） | Class / JAR / JVM / RMS 共 117 条考卷 |
+| 类别 | 核心 | 成熟度定位 | 架构 / 集成说明 | 干净克隆可复现验证 |
+| :--- | :--- | :--- | :--- | :--- |
+| **掌机** | **NDS** | 主力开发 | ARM9/ARM7、双 2D 引擎、软光栅 3D 子集、SPU、**NDS HD 2.0** | `samples/nds-2d.nds` + `nds_hd_check.py` (6 项) |
+| **掌机** | **GBA** | 主力开发 | ARM7TDMI、HLE BIOS、Mode 0–5、4 通道 DMA、DirectSound A/B | `gba/hmds-demo.gba` 确定性哈希 |
+| **掌机** | **GB / GBC** | 可玩验证 | LR35902、MBC1/3/5、四模式 STAT、4 通道 PSG | `gba/hmds-gbtest.gb` 确定性哈希 |
+| **掌机** | **WSC** | 基础验证 | NEC V30MZ、纵横屏、4 通道音源与 256KB SRAM | `gba/hmds-wscdemo.wsc` 确定性哈希 |
+| **家用机** | **SNES / SFC** | 进阶验证 | 65816、BG Mode 0–7、GDMA/HDMA、SPC700 + S-DSP | `gba/hmds-sfcdemo.bin` + `--selfcheck` (PPU/HDMA/IRQ/SPC700) |
+| **家用机** | **NES / FC** | 可玩验证 | 6502、逐扫描线 PPU、5 通道 APU、Mapper 0/1/2/3/4 | `gba/hmds-nesdemo.nes` 确定性哈希 |
+| **家用机** | **Mega Drive (MD)** | 可玩验证 | **Musashi v4.60** (68000) + Z80、VDP、YM2612 + PSG | `gba/hmds-mddemo.bin` 60 帧确定性哈希 |
+| **家用机** | **PS1** | 功能验证 | MIPS R3000A、GTE、GPU 与 24 通道 ADPCM SPU | 内置硬件单元断言（不含商业 ISO） |
+| **家用机** | **PCE / SMS** | 基础验证 | HuC6280/VDC 与 Z80/VDP Mode 4 基础通路 | `hmds-pcedemo.bin` / `hmds-sms-draw.sms` |
+| **家用机** | **Saturn / N64** | 实验级 | SH-2/VDP2 与 MIPS III/基础 RDP 演示验证，不承诺商业游戏 | `ss-demo.bin` / `hmds-n64demo.n64` + `--selfcheck` (41 条) |
+| **街机** | **CPS1 / CPS2 / NeoGeo** | 演示/基础验证 | **Musashi v4.60** (68000) + **Nuked-OPM** (CPS1 YM2151) / QSound / YM2610 | `cps1-demo.bin` / `cps2-demo.bin` / `neogeo-demo.p1` |
+| **微机** | **MSX1 / ZX 128K** | 基础验证 | Z80、TMS9918 / AY PSG、TAP/SNA/Z80 快照 | `hmds-msx-gfx.msx` / `hmds-zx-mc.rom` |
+| **微机** | **DOS (8086)** | 实验级 | 16 位实模式 `.COM`/`.EXE(MZ)` 与分离式 `dos/` + `dos_out/` 沙箱 | `hmds-dosdemo.com` + `--selfcheck` (111 条) + `ycore-safety-test` |
+| **移动端** | **J2ME (JVM / MIDP)** | 实验级 | `.class` 解析、JAR/ZIP、JVM 解释器与 RMS RecordStore | `--selfcheck` (Class/JAR/JVM/RMS 共 124 条) + `ycore-safety-test` |
 
 ---
 
-## 📊 实测性能基准（R1911）
+## 🧪 可复现测试与性能基准说明
 
-### 1. Android 真机实测（vivo V2199A · ARM64 · 60 Hz · 加载 3,802 块 2K 图集）
+### 1. 干净克隆自动测试范围（任何人 clone 后均可直接复现）
 
-| 输出倍率 | 单屏分辨率 | 每帧 GL 上传 | 真机 FPS | 真机 P95 帧时 | 模拟 / 显示 P95 | GL 上传 P95 | 结论 |
-| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **2× 高清** | `512 × 384` | 0.75 MiB | **59.9–60.0** | **14.86 ms** | 12.25 / 2.88 ms | 0.19 ms | 满帧 60 fps |
-| **3× 超清** | `768 × 576` | 1.69 MiB | **59.9–60.0** | **14.72 ms** | 11.64 / 3.30 ms | 0.33 ms | **满帧 60 fps（默认自动升档）** |
-| **4× 2D (1K)** | `1024 × 768` | 3.00 MiB | **59.9** | **15.66 ms** | 11.28 / 4.76 ms | 0.55 ms | **满帧 60 fps（1K 真机流畅上限）** |
-| **6× 2D (2K)** | `1536 × 1152` | 6.75 MiB | **59.0** | **17.97 ms** | 11.35 / 6.75 ms | 0.95 ms | 近满帧 59 fps（仅超 16.7 ms 1.27 ms） |
+运行 `ctest` 与 `python3 tools/ci_report.py` 会自动产出测试报告，明确区分 **PASS / FAIL / SKIPPED / NOT-RUN**：
 
-### 2. Win64 2K 合成引擎零冗余优化前后对比（`tools/nds_hd_bench.py` · 60 帧 · 8/8 逐位哈希一致）
+| 套件 | 干净克隆可复现？ | CI 运行状态 | 验证内容 |
+| :--- | :---: | :---: | :--- |
+| `ycore-cli --selftest` | ✅ | Linux & Windows CI | 核心门面空载健壮性 |
+| `ycore-safety-test` | ✅ | Linux & Windows CI | **23 项**安全边界检查（13 核畸形/截断 ROM、损坏 ZIP/7z/CSO、路径穿越、截断存档/RMS、DOS `dos_out/` 隔离） |
+| 17 核内置开源夹具确定性校验 | ✅ | Linux & Windows CI | 17 个仓库自带极简开源夹具 ROM 逐帧确定性屏幕哈希 |
+| `hmds.exe --selfcheck` | ✅ (Windows) | Windows CI | **14 项无 ROM 自检（688 条断言）**，覆盖显示/统计/SFC/SPC700/音频/Class/JAR/JVM/N64/RMS/DOS/快捷键 |
+| `tools/nds_hd_check.py` | ✅ (Windows) | Windows CI | **6 项** NDS HD 2.0 像素对齐、图集一致与损坏回退验证 |
+| 外部 65816 / SPC700 CPU 向量语料 | ❌ 需自行下载外部语料 | 标注 `SKIPPED` | 仓库不随附第三方大体积 CPU 测试向量集 |
+| Android 真机帧时 & 商业 ROM 验证 | ❌ 需实体设备 / 合法个人 ROM | 标注 `NOT-RUN` | 仓库不含商业 ROM，且公共 CI 无实体手机 |
 
-| 倍率（含 3,802 块图集） | 合成中位耗时 | 合成 P95 耗时 | 加速幅度 | 单帧总 P95 |
-| :---: | :---: | :---: | :---: | :---: |
-| **2×** | 1.552 → **1.381 ms** | 1.651 → 1.800 ms | **-11.0%**（中位） | 7.389 ms |
-| **3×** | 1.648 → **1.332 ms** | 1.843 → **1.412 ms** | **-23.4%**（P95） | **6.499 ms** |
-| **4×** | 2.447 → **1.968 ms** | 2.578 → **2.153 ms** | **-16.5%**（P95） | **7.396 ms** |
-| **6× (2K)** | 3.321 → **2.638 ms** | 3.497 → **2.838 ms** | **-18.9%**（P95） | **7.818 ms** |
+> 每次正式 Release 均随附对应版本的自动生成测试报告 `TEST_REPORT-v1.3.1.md`。
+
+### 2. 本地开发者实测参考数据（NDS HD 2.0 · 3,802 块 2K 测试图集）
+
+> 以下为开发者本机与实体 Android 设备的参考性能采样（非公共 CI 自动跑出）：
+> - **Android 真机**（vivo V2199A · ARM64 · 60 Hz）：2× (`512×384`) **60.0 FPS** (P95 14.86 ms) · 3× (`768×576`) **60.0 FPS** (P95 14.72 ms) · 4× 1K (`1024×768`) **59.9 FPS** (P95 15.66 ms) · 6× 2K (`1536×1152`) **59.0 FPS** (P95 17.97 ms，GL 上传 0.95 ms)。
+> - **Win64 零冗余 2K 合成优化**（60 帧对比，8/8 逐位输出哈希一致）：3× 合成 P95 `1.843 → 1.412 ms` (-23.4%) · 4× `2.578 → 2.153 ms` (-16.5%) · 6× `3.497 → 2.838 ms` (-18.9%，单帧总 P95 `7.818 ms`)。
 
 ---
 
 ## 🚀 快速开始与构建
 
-### 方式一：直接下载成品（推荐玩家）
+### 方式一：下载预编译发行版（推荐玩家）
 
-前往 [**GitHub Releases**](https://github.com/OouHzj/Y-Emulator/releases) 下载最新预编译安装包：
-- **Windows 64 位绿色版**：解压后双击 `hmds.exe` 即可打开现代游戏库，点击 `+ 添加游戏` 选择你自备的合法 ROM 文件即可游玩。
-- **Android 正式版 APK**：安装 `Y-1.1911-arm64-release.apk`（含 `arm64-v8a` / `armeabi-v7a` / `x86_64` 全架构），在大厅点击 `+ 导入` 或 `扫目录` 即可开始。
+前往 [**GitHub Releases**](https://github.com/OouHzj/Y-Emulator/releases) 下载对应平台文件（建议对照 `SHA256SUMS.txt` 校验）：
+- **Windows 64 位绿色版**：下载 **`Y-Emulator-v1.3.1-win64.zip`**（内含 `hmds.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `TEST_REPORT.md`），解压双击 `hmds.exe` 即可打开游戏库。
+- **Android 正式版 APK**：下载安装 **`Y-Emulator-v1.3.1-android.apk`**（含 `arm64-v8a` / `armeabi-v7a` / `x86_64` 原生库）。
 
 ### 方式二：从源码编译（开发者）
+
+#### 🐧 Linux / 🍎 macOS (CMake + C++20)
+
+```bash
+git clone https://github.com/OouHzj/Y-Emulator.git
+cd Y-Emulator
+
+cmake -S . -B build-cli -DCMAKE_BUILD_TYPE=Release
+cmake --build build-cli --parallel
+ctest --test-dir build-cli --output-on-failure
+
+# 生成完整的干净克隆自动测试报告
+python3 tools/ci_report.py --cmake-dir build-cli
+```
+
+> 若系统安装了 `SDL2` 开发库，CMake 会同时编译窗口版 `ycore-sdl`；无头构建可加 `-DYBUILD_SDL=OFF`。
 
 #### 🪟 Windows (MinGW-w64 GCC 13+ / UCRT64)
 
@@ -186,47 +218,23 @@ flowchart TB
 git clone https://github.com/OouHzj/Y-Emulator.git
 cd Y-Emulator
 
-# 1. 一键并行构建（自动探测 MinGW-w64，零第三方依赖，产出 build/hmds.exe）
+# 1. 并行构建桌面端（0 告警基线，产出 build/hmds.exe）
 python tools/build.py
 
-# 2. 运行 14 项内置无 ROM 自检（确认全部 PASS）
+# 2. 运行 14 项内置无 ROM 自检与 6 项 NDS HD 验证
 ./build/hmds.exe --selfcheck
+python tools/nds_hd_check.py
 
-# 3. 启动现代桌面游戏库
+# 3. 启动桌面游戏库
 ./build/hmds.exe
 ```
-
-#### 🐧 Linux / 🍎 macOS (CMake + C++20)
-
-```bash
-cmake -S . -B build-cli -DCMAKE_BUILD_TYPE=Release
-cmake --build build-cli -j
-
-# 使用内置自研开源样例 ROM 验证核心运行与确定性哈希
-./build-cli/ycore-cli --core md --rom gba/hmds-mddemo.bin --frames 60 --hash
-```
-
-> 若系统已安装 `SDL2`，CMake 将自动同时构建带窗口的 `ycore-sdl` 可执行文件。
 
 #### 🤖 Android (Gradle 8.7 + Android NDK)
 
 ```bash
-# 同步最新核心源与 36 个纯 Java 模块并构建 Debug APK
 python tools/build_android.py --build
-
-# 或直接在 android/ 目录下用标准 Gradle 构建（需配置 local.properties 指向 Android SDK/NDK）
-cd android && gradle assembleDebug
+# 或在 android/local.properties 配置 Android SDK/NDK 后执行：cd android && gradle assembleDebug
 ```
-
----
-
-## 🧩 外置 NDS HD 2.0 高清图集说明
-
-Y-Emulator 原生支持按 **ROM 指纹（16 位十六进制）** 自动隔离与加载用户自制或获授权的外置 2K 图集（支持单图 `tiles.txt` 与高速分页 `atlas.txt` 格式）：
-
-- **Windows**：将 `<ROM_ID>/` 放置于程序同级 `nds-hd/` 目录，打开游戏库右上角「高清图块」开关，启动匹配 ROM 时将自动识别并按图块分辨率升档。
-- **Android**：将 `<ROM_ID>/` 放置于 `Android/data/ou.zz.hsh/files/nds-hd/`，在游戏内侧边栏 `画面 → NDS 专属工具` 中点击「加载高清图块」，并可开启「开局自动加载高清图块」。
-- 开发者可使用 `hmds.exe --nds-hd-scan out.csv` 导出当前画面可见图层图块键，构建完全属于自己的高清重制包（详见 [PLAN_NDS_HD_PILOT.md](docs/PLAN_NDS_HD_PILOT.md) 与 [tools/nds_hd_check.py](tools/nds_hd_check.py)）。
 
 ---
 
@@ -234,25 +242,28 @@ Y-Emulator 原生支持按 **ROM 指纹（16 位十六进制）** 自动隔离�
 
 | 文档 | 说明 |
 | :--- | :--- |
-| [用户手册 (USER_GUIDE.md)](docs/USER_GUIDE.md) | 桌面端键位、存档、金手指、录屏与排障完整指南 |
-| [开发者手册 (DEV_GUIDE.md)](docs/DEV_GUIDE.md) | 架构约定、如何新增模拟核心、编写考卷与闸门规范 |
-| [兼容性与核心定论 (CORE_VERDICTS.md)](docs/CORE_VERDICTS.md) | 18 核 + J2ME 当前成熟度与诚实能力边界 |
-| [NDS HD 2.0 高清试点 (PLAN_NDS_HD_PILOT.md)](docs/PLAN_NDS_HD_PILOT.md) | 外置高清图块引擎设计、验收口径与双端性能实测 |
-| [常见问题 (FAQ.md)](docs/FAQ.md) | 画面、音频、帧率与安装包校验高频问题解答 |
-| [变更日志 (CHANGELOG.md)](CHANGELOG.md) | 重要版本里程碑演进记录 |
-| [贡献指南 (CONTRIBUTING.md)](CONTRIBUTING.md) | 提交 Issue / PR 规范与代码卫生要求 |
+| [第三方开源组件与许可证 (THIRD_PARTY_NOTICES.md)](THIRD_PARTY_NOTICES.md) | Musashi、Nuked-OPM、SoftFloat、MAME `m68kmmu.h` 完整署名与协议条款 |
+| [安全政策与沙箱边界 (SECURITY.md)](SECURITY.md) | 隐私承诺、DOS `dos/` 与 `dos_out/` 沙箱说明及内存安全测试 |
+| [用户手册 (docs/USER_GUIDE.md)](docs/USER_GUIDE.md) | Windows 现代游戏库、Android 端、快捷键、存档与 NDS HD 2.0 指南 |
+| [安装与构建说明 (docs/INSTALL.md)](docs/INSTALL.md) | 发行版校验、便携模式与各平台编译步骤 |
+| [核心状态与验证边界 (docs/CORE_VERDICTS.md)](docs/CORE_VERDICTS.md) | 18 核 + J2ME 的成熟度分层、组件来源与诚实边界 |
+| [平台兼容性说明 (docs/COMPAT.md)](docs/COMPAT.md) | 各操作系统与硬件环境已测/未测范围 |
+| [NDS HD 2.0 技术说明 (docs/PLAN_NDS_HD_PILOT.md)](docs/PLAN_NDS_HD_PILOT.md) | 外置高清图集格式、图块扫描工具与性能实测口径 |
+| [开发者手册 (docs/DEV_GUIDE.md)](docs/DEV_GUIDE.md) | 目录结构、构建清单同步原则与本地验证流程 |
+| [常见问题 (docs/FAQ.md)](docs/FAQ.md) | 排障、DOS 沙箱、存档迁移与高频问题解答 |
+| [更新日志 (CHANGELOG.md)](CHANGELOG.md) | 版本演进与修复记录 |
 
 ---
 
 ## ⚖️ 开源协议与免责声明
 
-- 本项目源码基于 [**GNU General Public License v3.0 (GPL-3.0)**](LICENSE) 开源发布。欢迎学习、研究、二次开发与社区共建；如基于本项目修改并对外分发，请遵守 GPL-3.0 协议同样开源相应衍生代码。
-- **版权声明**：本仓库**不包含任何商业游戏 ROM、官方 BIOS 镜像或受第三方版权保护的游戏美术素材**（`samples/` 与 `gba/` 目录中仅含本项目从零编写的极简测试夹具 ROM）。请仅使用您合法拥有的个人卡带备份进行游玩与研究。
+- 本项目整体基于 [**GNU General Public License v3.0 (GPL-3.0)**](LICENSE) 开源发布，所集成第三方组件的署名与协议说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- **版权声明**：本仓库**不包含任何商业游戏 ROM、官方 BIOS 镜像或受第三方版权保护的游戏美术素材**（`samples/` 与 `gba/` 目录中仅含本项目编写的极简开源测试夹具 ROM）。请仅使用您合法拥有的个人卡带备份。
 - 本项目为独立社区开源项目，与 Nintendo、Sony、Sega、SNK、Capcom、Bandai 或 Marvelous 等公司无任何关联。
 
 ---
 
 <div align="center">
-  <p>如果 <strong>Y-Emulator</strong> 对你有帮助或启发，欢迎点一颗 ⭐ <strong>Star</strong> 支持这份从零手写的坚持！</p>
-  <p><sub>此版本不会是最终版，会缓慢持续更新 · Crafted with dedication in C++20 · Made by <a href="https://github.com/OouHzj">OouHzj</a></sub></p>
+  <p>如果 <strong>Y-Emulator</strong> 对你有帮助或启发，欢迎点一颗 ⭐ <strong>Star</strong> 支持！</p>
+  <p><sub>此版本不会是最终版，会缓慢持续更新 · Built with C++20 · Maintained by <a href="https://github.com/OouHzj">OouHzj</a></sub></p>
 </div>

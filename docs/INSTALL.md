@@ -1,54 +1,85 @@
-# 安装 / 卸载 / 便携说明（第 263 轮）
+# 安装、构建与便携说明 · Install Guide
 
-本工程有三种用法，选一种即可：
+---
 
-## 一、便携版（推荐：绿色、配置跟 exe 走）
+## 一、直接下载预编译发行版（推荐）
 
-1. 跑 `python tools/package.py` 得到 `dist/Y-<日期>-win64/`（exe + README + 内测说明 + 启动.cmd）；
-2. 把整个目录拷到任意位置；
-3. 想"配置/存档/日志都留在这个目录"，在目录里放一个空文件 `portable.flag`；
-4. 双击 `hmds.exe`（或 `启动.cmd`）。
+前往 [**GitHub Releases**](https://github.com/OouHzj/Y-Emulator/releases) 下载对应平台文件：
 
-- 便携模式下工作目录 = exe 所在目录：`display.json / window.json / library.json / keymap.json /
-  saves/ screenshots/ records/ covers/` 全部跟着走。
-- 想恢复默认（配置在启动时的工作目录），删掉 `portable.flag` 即可。
+| 平台 | 文件名 | 说明 |
+| :--- | :--- | :--- |
+| **Windows x64** | `Y-Emulator-v1.3.1-win64.zip` | 绿色便携压缩包，内含 `hmds.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `TEST_REPORT.md` |
+| **Android** | `Y-Emulator-v1.3.1-android.apk` | 通用正式版 APK（内置 `arm64-v8a` / `armeabi-v7a` / `x86_64` 原生库） |
+| **完整性校验** | `SHA256SUMS.txt` | 发行版所有产物的 SHA-256 校验清单 |
 
-## 二、安装版（Inno Setup）
+### 1.1 校验文件完整性（可选）
 
+Windows PowerShell：
 ```powershell
-python tools\package.py            # 先出负载目录
-python tools\make_installer.py     # 生成 dist/installer.iss
-iscc dist\installer.iss            # 需要 Inno Setup 6（未安装则这步会失败，.iss 仍可用）
+Get-FileHash Y-Emulator-v1.3.1-win64.zip -Algorithm SHA256
+Get-FileHash Y-Emulator-v1.3.1-android.apk -Algorithm SHA256
 ```
 
-生成的 `dist/hmds-setup-2.0.exe` 会：装到 `%ProgramFiles%\牧场物语精灵驿站 PC`、建开始菜单项、
-可选桌面快捷方式、可选安装后立即启动。
-
-## 三、卸载清理（重要：哪些该删、哪些别删）
-
-安装版的卸载器会删：
-
-- `hmds.exe` 与随包文件（README / 内测说明 / 启动.cmd）；
-- `emu_log.txt`、`emu_log.prev.txt`、`crash/`（运行期诊断产物）。
-
-**不会删**（属于用户数据，卸载器刻意不碰）：
-
-- `display.json / window.json / library.json / keymap.json / audio.json / pad.json / i18n.json`；
-- `*.sav / *.state`（卡带电池存档与即时存档）；
-- `screenshots/`、`records/`、`covers/`、`rom/`。
-
-要彻底清干净，手动删除上面这些文件与目录即可（没有注册表残留；安装版只写 Inno 自己的卸载项）。
-
-## 四、安装后自检
-
-```
-hmds.exe --selfcheck        # 13 项 / 338 断言，空目录也能全绿
-hmds.exe --list-cores       # 10 个核
+Linux / macOS：
+```bash
+sha256sum -c SHA256SUMS.txt
 ```
 
-如果自检红了，先跑 `--export-log out.zip` 打包日志，再贴 `crash/` 里的报告（`--crash-copy` 可一键复制）。
+### 1.2 Windows 便携模式
 
-## 装完还是有问题？
+- 解压 `Y-Emulator-v1.3.1-win64.zip` 到任意英文或中文目录（建议避开受 UAC 保护的系统目录）。
+- 如希望所有配置、封面、截图与存档都随程序目录移动，在 `hmds.exe` 同级目录新建一个名为 `portable.flag` 的空文件即可。
+- 删除该目录即可完成彻底卸载，本程序不写入任何非必要的系统注册表项。
 
-先看 [`FAQ.md`](FAQ.md)（12 条常见问题），
-再跑 `hmds.exe --selfcheck`；仍然不行就 `hmds.exe --export-log out.zip` 把包发回。
+---
+
+## 二、从源码构建
+
+### 2.1 Windows x64（MinGW-w64 UCRT64 + Python 3.10+）
+
+```bash
+git clone https://github.com/OouHzj/Y-Emulator.git
+cd Y-Emulator
+
+# 并行编译 Win64 桌面端（生成 build/hmds.exe）
+python tools/build.py
+
+# 运行 14 项无 ROM 内置自检
+./build/hmds.exe --selfcheck
+```
+
+也可在 Windows 上使用 CMake 构建无头核心与跨平台测试：
+```bash
+cmake -S . -B build-cli -DCMAKE_BUILD_TYPE=Release
+cmake --build build-cli --parallel
+ctest --test-dir build-cli --output-on-failure
+```
+
+### 2.2 Linux / macOS（CMake 3.16+ 与支持 C++20 的 GCC/Clang）
+
+```bash
+git clone https://github.com/OouHzj/Y-Emulator.git
+cd Y-Emulator
+
+cmake -S . -B build-cli -DCMAKE_BUILD_TYPE=Release
+cmake --build build-cli --parallel
+ctest --test-dir build-cli --output-on-failure
+
+# 生成完整的干净克隆自动测试报告
+python3 tools/ci_report.py --cmake-dir build-cli
+```
+
+> 若系统安装了 `SDL2` 开发包，CMake 会同时编译带窗口的 `ycore-sdl`；若只需要无头命令行与测试可执行文件，可传 `-DYBUILD_SDL=OFF`。
+
+### 2.3 Android（JDK 17 + Gradle 8.7 + Android SDK/NDK r26+）
+
+```bash
+# 在 android/local.properties 中配置 sdk.dir 与 ndk.dir，然后运行：
+python tools/build_android.py --build
+```
+
+---
+
+## 三、第三方开源组件与许可证
+
+Y-Emulator 整体以 [GPL-3.0](../LICENSE) 协议发布，并在核心层集成了 Musashi（MIT）、Nuked-OPM（LGPL-2.1+）与 Berkeley SoftFloat（Release 2b）等开源组件。完整署名、版本与许可证条款见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。

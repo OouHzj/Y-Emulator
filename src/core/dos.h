@@ -154,6 +154,10 @@ public:
     void SetVideoModeForBench(uint8_t m) { if (m == 0x03 || m == 0x13) videoMode = m; }
     int TsrRefused() const { return tsrRefused_; }
     const char* LastBad() const { return lastBad_.c_str(); }
+    // Maps a DOS relative path into the sandbox root ("dos/" read-only or "dos_out/" writable).
+    // Returns empty string and sets *ok = false if path contains drive letters, leading slash, "..", or invalid chars.
+    static std::string DosPathToHost(const std::string& dosPath, bool* ok,
+                                     const char* root = "dos/");
 
 private:
     uint8_t verifyFlag_ = 0;      // R1348: 2Eh/54h
@@ -171,9 +175,6 @@ private:
     struct DosFile { FILE* fp; std::string name; int refs = 1; };   // R1350: refs 供 45h/46h 复制句柄
     DosFile files_[16] = {};
     int fileCount_ = 0;
-    // root: "dos/"（只读）或 "dos_out/"（可写）；写模式会自动建目录
-    static std::string DosPathToHost(const std::string& dosPath, bool* ok,
-                                     const char* root = "dos/");
     uint16_t ip_ = 0x100;
     uint16_t flags_ = 0x0202;
     uint16_t kbdBuf_[16] = {};

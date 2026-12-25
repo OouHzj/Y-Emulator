@@ -13,6 +13,6 @@
 // ============================================================================
 #pragma once
 
-#define HMDS_VERSION      "1.3.0"
+#define HMDS_VERSION      "1.3.1"
 #define HMDS_ROUND        1911
-#define HMDS_CHANNEL      "内测"
+#define HMDS_CHANNEL      "开源版"

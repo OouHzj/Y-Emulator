@@ -1,35 +1,46 @@
 # 更新日志 · Changelog
 
-本项目采用语义化版本号（`主.次.修订`）与工程迭代轮次（`R####`）双轨记录。
+本项目遵循 [语义化版本 (SemVer)](https://semver.org/lang/zh-CN/)。
+
+> 🌱 **说明**：此版本不会是最终版，项目会保持缓慢、稳定的持续更新。
 
 ---
 
-## [1.3.0] — R1911（首个公开发布开源里程碑 · 2026-12）
+## [1.3.1] — 2026-12（开源审查修复 · Linux 构建与可复现验证完善）
 
-> 🌱 **说明**：此版本不会是最终版，项目后续会保持缓慢、稳定的持续更新。
+### 构建与跨平台修复
+- **修复 Linux / CMake 构建失败**：重写 [`CMakeLists.txt`](CMakeLists.txt)，用显式源文件清单替代 `file(GLOB_RECURSE)`，补充 `src/core/md_m68k_cpu` 头文件路径、显式加入 `src/core/opm.c`（C11）并排除 `md_m68k_in.cpp` 等模板片段；补充完整 `CTest` 回归项。
+- **启用真实 GitHub Actions 持续集成**：将 CI 与 GitHub Pages 工作流移入 `.github/workflows/`，在 `ubuntu-latest` 与 `windows-latest` 上自动执行干净克隆编译、CTest、安全测试与自动化验证报告生成。
 
-### 🎨 NDS HD 2.0 高清引擎与零冗余提速
-- **全图层 2K 替换引擎**：支持 NDS 双屏 1×–6×（最高单屏 `1536×1152`）输出，全面支持 BG0–3（含 256 色扩展调色板）与 OAM 精灵层识别、16,384 容量的高速分页 `atlas.txt` 图集、ROM 指纹严格隔离与帧内写代数缓存。
-- **零冗余合成加速（R1911）**：纯 2D 高清路径实现同行连续同块批量 `memcpy`（`ApplyOpaque`）+ 全不透明 2K 块直接跳过 2D 底图放大，Win64 6× 合成 P95 提速 **18.9%**（`3.497 → 2.838 ms`），8/8 基准输出逐位哈希一致；移除 `Begin()` 提前清零命中计数，根治暂停瞬间命中率闪 `0%`。
-- **绝对零侵入保证**：全部替换仅作用于放大后的显示缓冲，原生 VRAM、ROM 与存档保持 100% 逐字节一致（8 组实机存档双盲验证通过）。
+### 许可证合规与诚实署名
+- 新增 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)，完整如实署名并附带核心层集成的开源组件条款：
+  - **Musashi v4.60**（MIT License，Karl Stenerud，用于 MD / CPS1 / CPS2 / NeoGeo 68000 CPU 模拟）
+  - **MAME `m68kmmu.h`**（随 Musashi 附带的 PMMU 辅助实现）
+  - **Nuked-OPM v1.0**（LGPL-2.1-or-later，Nuke.YKT，用于 CPS1 YM2151 FM 音频模拟）
+  - **Berkeley SoftFloat Release 2b**（John R. Hauser，随 Musashi FPU 集成）
+- 移除了 README、官网与文档中不准确的“零第三方核心依赖 / 全线自研”绝对化表述，并在发行版压缩包中随附 `LICENSE` 与 `THIRD_PARTY_NOTICES.md`。
 
-### 🖥️ Win64 现代桌面端重构（R1906–R1910）
-- 全新 **Win32 + GDI+ 暗色翡翠青游戏库**：启动直达现代游戏库，支持宽窄屏自适应、原路径多选导入（支持含空格中文路径）、实时搜索、平台筛选、收藏、自定义标签与分组设置。
-- 只读 ROM 图集探测与 Hero 2K 徽章展示，加载匹配 48×48 图集时自动升至 6× 档位。
-- 统一游戏内现代 GDI+ 半透明玻璃顶栏（实时显示 2K 倍率与命中率%）及流畅暂停菜单。
+### 安全边界修正与可复现测试报告
+- 新增跨平台内存与边界安全测试目标 [`ycore-safety-test`](tools/safety_test.cpp)（23 项断言，已接入 CTest/CI），覆盖畸形/截断 ROM、损坏 ZIP/7z/CSO、ZIP 路径穿越隔离、损坏即时存档、截断 J2ME RMS 及真实 DOS `.COM` 沙箱拦截验证。
+- 修正 [`SECURITY.md`](SECURITY.md)，如实说明 DOS 8086 沙箱采用 `dos/` 只读输入与 `dos_out/` 可写输出分离策略（非纯只读）。
+- 新增干净克隆可复现自动测试报告脚本 [`tools/ci_report.py`](tools/ci_report.py)，明确区分 `PASS`、`FAIL`、`SKIPPED`（外部 CPU 语料 / 跨平台专属目标）与 `NOT-RUN`（实体移动端硬件 / 商业 ROM）。
 
-### 📱 Android 旗舰端优化与真机实测闭环（R1890–R1911）
-- **vivo V2199A (ARM64) 真机实测突破**：2×/3×/4×（1K）全面稳定 **59.9–60.0 FPS**（P95 分别仅 `14.86 / 14.72 / 15.66 ms`），6×（2K，6.75 MiB/帧）亦达 **59.0 FPS**（P95 `17.97 ms`，GL 上传 `0.95 ms`）。
-- 收紧 2× 及以上 NDS 高清统一关闭无效 120 Hz 双拍重复上传，降低移动 GPU 带宽与功耗。
-- 新增 `nds.hdAutoLoad` 偏好开关（开局后台自动加载匹配 2K 图集）、从 1× 加载图集自动升至 3× 流畅档、实时命中率百分比展示，并根治真机实测捕获的 `HdPackCard` 二次重开弹窗挂载竞态。
-- 36 个纯 Java 模块持续保持零裸弹窗、零块注释、零外部 UI 依赖与中英双语全覆盖。
+### 文档整理
+- 统一发行版包名（`Y-Emulator-v1.3.1-win64.zip`、`Y-Emulator-v1.3.1-android.apk`）与文档描述；
+- 重写过时的 [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md)、[`docs/INSTALL.md`](docs/INSTALL.md)、[`docs/DEV_GUIDE.md`](docs/DEV_GUIDE.md)、[`docs/CORE_VERDICTS.md`](docs/CORE_VERDICTS.md) 与 [`docs/PLAN_NDS_HD_PILOT.md`](docs/PLAN_NDS_HD_PILOT.md)，修复全部失效链接并清理内部开发过程性记录。
 
 ---
 
-## [1.2.x] — R1800–R1899（多核深化与双端体验重铸）
-- **全系 18 核 + J2ME 稳定化**：完善 GBA DirectSound A/B 立体声、GB 四模式 STAT 中断、SNES SPC700 真机指令、ZX Spectrum 128K TAP/AY 音源、MSX1 PSG/逐行配色、WSC 音频与 SRAM 往返、PS1 214 条硬件考卷与 48 kHz 统一 AudioDsp 管线。
-- **Android 旗舰重构**：OpenGL ES 硬件着色器（Sharp Bilinear / CRT / LCD / Vibrant）、AAudio 低延迟音频、120 Hz 硬件 PPU 子帧插值、分机种自适应虚拟手柄、自由屏幕拖拽、离线金手指库、实时内存搜索与整机备份恢复。
-- **质量守门体系**：自动化回归闸门扩充至 **497 项 0 失败**，全量构建维持 **0 告警**。
+## [1.3.0] — 2026-12（首个公开发布开源版本）
 
-## [1.0.0 – 1.1.0] — R1–R320（从零起步与核心奠基）
-- 从零手写 NDS ARM9/ARM7/2D/SPU 与内置 Action Replay 金手指引擎 + 长期记忆内存扫描器起步，逐步扩展至 GBA / GB / NES / SFC / MD / PCE / WSC / N64 / DOS / J2ME，建立跨平台 CMake CLI、主题系统与确定性考卷框架。
+### NDS HD 2.0 外置高清渲染引擎
+- 支持 NDS 双屏 1×–6×（单屏最高 `1536×1152`）显示层替换，支持 BG0–3（含 256 色扩展调色板）与 OAM 精灵识别、16,384 容量分页 `atlas.txt` 图集、ROM 指纹隔离与帧内写代数缓存。
+- 落地纯 2D 零冗余合成优化（同行连续块批量 `memcpy` + 全不透明 2K 块跳过冗余底图放大），Win64 6× 合成 P95 降低 18.9%（`3.497 → 2.838 ms`），移除暂停瞬间的命中率提前清零。
+- 显示层替换与原生 VRAM、ROM、即时存档完全解耦。
+
+### Windows x64 现代桌面端
+- 全新 Win32 + GDI+ 暗色翡翠青游戏库：支持原路径多选导入（含中文与空格路径）、实时搜索、平台筛选、收藏与标签、只读 2K 图集探测、游戏内半透明顶栏（实时倍率与命中率）与暂停菜单、XInput 手柄、倒带、即时存档与内置金手指引擎。
+
+### Android 移动端
+- 36 模块纯 Java 前端 + JNI + OpenGL ES 硬件着色器（Sharp Bilinear / CRT / LCD / Vibrant）+ AAudio 低延迟音频、分机种虚拟手柄、自由双屏拖拽、零权限合成吹麦、离线金手指库、内存搜索与 2K 图集开局自动加载。
+- 在 vivo V2199A (ARM64, 60 Hz) 上使用 3,802 块 2K 测试图集实测：2×/3×/4× 达 59.9–60.0 FPS，6× 达 59.0 FPS。

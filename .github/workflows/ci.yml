@@ -1,0 +1,92 @@
+name: CI Build & Reproducible Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  linux-cmake:
+    name: Linux · CMake Build, CTest & Verification Report
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show toolchain versions
+        run: |
+          gcc --version | head -n 1
+          g++ --version | head -n 1
+          cmake --version | head -n 1
+
+      - name: Configure CMake (C++20 / C11)
+        run: cmake -S . -B build-cli -DCMAKE_BUILD_TYPE=Release -DYBUILD_SDL=OFF
+
+      - name: Build ycore, ycore-cli & ycore-safety-test
+        run: cmake --build build-cli --parallel
+
+      - name: Run CTest suite
+        run: ctest --test-dir build-cli --output-on-failure
+
+      - name: Generate reproducible verification report
+        run: |
+          python3 tools/ci_report.py --cmake-dir build-cli --out TEST_REPORT-linux.md --json TEST_REPORT-linux.json
+          cat TEST_REPORT-linux.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Linux verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-linux
+          path: |
+            TEST_REPORT-linux.md
+            TEST_REPORT-linux.json
+
+  windows-desktop:
+    name: Windows · MinGW-w64 Build, CTest & Verification Report
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MinGW-w64 (UCRT64)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+
+      - name: Build Win64 desktop hmds.exe (0-warning baseline)
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH
+          python tools/build.py
+
+      - name: Build CMake cross-platform targets & run CTest
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH
+          cmake -G Ninja -S . -B build-cli -DCMAKE_BUILD_TYPE=Release -DYBUILD_SDL=OFF
+          cmake --build build-cli --parallel
+          ctest --test-dir build-cli --output-on-failure
+
+      - name: Generate reproducible verification report
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;" + $env:PATH
+          python tools/ci_report.py --cmake-dir build-cli --win-exe build/hmds.exe --out TEST_REPORT-win64.md --json TEST_REPORT-win64.json
+          Get-Content TEST_REPORT-win64.md | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - name: Upload Windows verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-win64
+          path: |
+            TEST_REPORT-win64.md
+            TEST_REPORT-win64.json

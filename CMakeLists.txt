@@ -1,34 +1,112 @@
-# ============================================================================
-# CMakeLists.txt —— ★ 第 158 轮：跨平台构建（Linux / macOS；Windows 也可用）
-#
-#   目标：
-#     ycore      静态库，包含 src/core 下**全部**核心（与 tools/build.py 的 CORE 列表同源）
-#     ycore-cli  无窗口运行器（跑帧 / 出 BMP / 哈希 / 自检），不依赖任何窗口系统
-#
-#   用法：
-#     cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release
-#     cmake --build build-linux -j
-#     ./build-linux/ycore-cli --core md --rom gba/hmds-mddemo.bin --frames 60 --hash
-#
-#   注意：桌面**窗口外壳**（src/main.cpp + src/ui）目前仍是 Win32 专用，
-#        这里刻意不编它 —— Linux/macOS 先用 CLI 跑核心，窗口壳后续用 SDL/GTK 另做。
-# ============================================================================
 cmake_minimum_required(VERSION 3.16)
-project(YCore LANGUAGES CXX)
+project(YCore LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_C_STANDARD 11)
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
-file(GLOB_RECURSE YCORE_SOURCES CONFIGURE_DEPENDS
-     "${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.cpp")
+# Explicit core translation unit list (kept in sync with tools/build.py).
+# Template/included fragments such as md_m68k_in.cpp and md_m68kfpu.cpp are
+# intentionally excluded; C sources such as Nuked-OPM (opm.c) are explicitly included.
+set(YCORE_SOURCES
+    src/core/nds.cpp
+    src/core/nds_boot.cpp
+    src/core/nds_hd.cpp
+    src/core/nds_swi.cpp
+    src/core/nds_hw3d.cpp
+    src/core/cheat.cpp
+    src/core/nds_state.cpp
+    src/core/scanner.cpp
+    src/core/json.cpp
+    src/core/memlib.cpp
+    src/core/gba.cpp
+    src/core/gba_sound.cpp
+    src/core/gb.cpp
+    src/core/gb_sound.cpp
+    src/core/nes.cpp
+    src/core/md.cpp
+    src/core/md_vdp.cpp
+    src/core/md_z80.cpp
+    src/core/md_snd.cpp
+    src/core/core_api.cpp
+    src/core/pce.cpp
+    src/core/wsc.cpp
+    src/core/sfc.cpp
+    src/core/ss.cpp
+    src/core/cps1.cpp
+    src/core/psx.cpp
+    src/core/psx_gte.cpp
+    src/core/psx_gpu.cpp
+    src/core/psx_spu.cpp
+    src/core/psx_cd.cpp
+    src/core/psx_sweep.cpp
+    src/core/psx_wav.cpp
+    src/core/sms.cpp
+    src/core/msx.cpp
+    src/core/zx.cpp
+    src/core/zx_exam.cpp
+    src/core/video_yuv.cpp
+    src/core/yuv_exam.cpp
+    src/core/reset_exam.cpp
+    src/core/core_audio.cpp
+    src/core/core_sample.cpp
+    src/core/core_romtest.cpp
+    src/core/nds_spu_exam.cpp
+    src/core/nds_3d_exam.cpp
+    src/core/nds_exam.cpp
+    src/core/gba_exam.cpp
+    src/core/gb_nes_psx_exam.cpp
+    src/core/core_contract.cpp
+    src/core/cheat_text.cpp
+    src/core/core_save_contract.cpp
+    src/core/core_perf.cpp
+    src/core/yeng_selfcheck_cli.cpp
+    src/core/md_fm_exam.cpp
+    src/core/md_fm_reg_exam.cpp
+    src/core/md_eg_exam.cpp
+    src/core/md_fb_pan_exam.cpp
+    src/core/md_ssg_exam.cpp
+    src/core/neogeo.cpp
+    src/core/cps2.cpp
+    src/core/core_registry.cpp
+    src/core/cps2_exam.cpp
+    src/core/neogeo_exam.cpp
+    src/core/core_status.cpp
+    src/core/core_soak.cpp
+    src/core/msx_exam.cpp
+    src/core/opm.c
+    src/core/spc700.cpp
+    src/core/sdsp.cpp
+    src/core/state_simple.cpp
+    src/core/md_m68kcpu.cpp
+    src/core/md_m68k_cpu/m68kops.cpp
+    src/core/softfloat/softfloat.cpp
+    src/core/library.cpp
+    src/core/rewind.cpp
+    src/core/classfile.cpp
+    src/core/zipfile.cpp
+    src/core/archive7z.cpp
+    src/core/jvm.cpp
+    src/core/midp.cpp
+    src/core/rms.cpp
+    src/core/png.cpp
+    src/core/engine.cpp
+    src/core/n64.cpp
+    src/core/dos.cpp
+    src/core/c64.cpp
+    src/core/android_bridge.cpp
+    src/core/audio_dsp.cpp
+)
 
 add_library(ycore STATIC ${YCORE_SOURCES})
 target_include_directories(ycore PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/core/md_m68k_cpu"
+)
 if(MSVC)
     target_compile_options(ycore PRIVATE /utf-8)
 endif()
@@ -36,12 +114,10 @@ endif()
 add_executable(ycore-cli "${CMAKE_CURRENT_SOURCE_DIR}/tools/cli_main.cpp")
 target_link_libraries(ycore-cli PRIVATE ycore)
 
-# Linux/macOS 上核心不需要任何额外库；Windows 下 mingw 会自动带上 msvcrt。
-message(STATUS "YCore: ${CMAKE_CURRENT_SOURCE_DIR} 核心源 ${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.cpp")
+add_executable(ycore-safety-test "${CMAKE_CURRENT_SOURCE_DIR}/tools/safety_test.cpp")
+target_link_libraries(ycore-safety-test PRIVATE ycore)
 
-# ---- ★ 第 162 轮：可选 SDL2 桌面外壳（Linux / macOS）----
-#   没有 SDL2 时仍然能编（sdl_main.cpp 里有 __has_include 降级分支），只是窗口版不可用。
-option(YBUILD_SDL "构建 SDL2 窗口版 ycore-sdl" ON)
+option(YBUILD_SDL "Build optional SDL2 desktop shell (ycore-sdl)" ON)
 if(YBUILD_SDL)
     find_package(SDL2 QUIET)
     add_executable(ycore-sdl "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/sdl_main.cpp")
@@ -49,8 +125,22 @@ if(YBUILD_SDL)
     if(SDL2_FOUND)
         target_include_directories(ycore-sdl PRIVATE ${SDL2_INCLUDE_DIRS})
         target_link_libraries(ycore-sdl PRIVATE ${SDL2_LIBRARIES})
-        message(STATUS "SDL2 找到：将构建带窗口的 ycore-sdl")
+        message(STATUS "SDL2 found: building windowed ycore-sdl")
     else()
-        message(STATUS "SDL2 未找到：ycore-sdl 编成占位程序（见 src/platform/sdl_main.cpp 的降级分支）")
+        message(STATUS "SDL2 not found: ycore-sdl built with stub fallback")
     endif()
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_test(NAME ycore-cli-selftest COMMAND ycore-cli --selftest)
+    add_test(NAME ycore-safety-test COMMAND ycore-safety-test)
+    add_test(
+        NAME sample-md-deterministic
+        COMMAND ycore-cli --core md --rom "${CMAKE_CURRENT_SOURCE_DIR}/gba/hmds-mddemo.bin" --frames 60 --hash
+    )
+    add_test(
+        NAME sample-nds-2d-smoke
+        COMMAND ycore-cli --core nds --rom "${CMAKE_CURRENT_SOURCE_DIR}/samples/nds-2d.nds" --frames 20 --hash
+    )
 endif()

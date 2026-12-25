@@ -38,7 +38,7 @@ body:
     id: version
     attributes:
       label: 版本号与设备信息 / Version & Device
-      placeholder: "例如：v1.3.0 (R1911) · Windows 11 / vivo V2199A Android 14"
+      placeholder: "例如：v1.3.1 · Windows 11 / Android 14 / Ubuntu 24.04"
     validations:
       required: true
   - type: textarea
