@@ -199,6 +199,12 @@ def main() -> int:
             f"{m_total.group(1)} suites / {per_pass} assertions passed, {m_total.group(2)} failed"
             if m_total else f"exit={rc}"
         )
+        if rc != 0:
+            fail_lines = [ln.strip() for ln in out.splitlines() if "[失败]" in ln or "FAIL" in ln]
+            if fail_lines:
+                print("hmds.exe --selfcheck failures:", file=sys.stderr)
+                for fl in fail_lines[:20]:
+                    print("  ", fl, file=sys.stderr)
         results.append(CheckResult(
             suite="hmds.exe --selfcheck (14 built-in ROM-free suites)",
             category="Windows Desktop",

@@ -2888,15 +2888,15 @@ static int RunStatsExam()
         }
         chk("P16 每行都有名字", badName, 0);
         chk("P17 每行都有取值或开关", badValue, 0);
-        // 取值文本确实跟着配置走（而不是写死的）
+        // 取值文本确实跟着配置走（而不是写死的；使用当前语言词条以兼容中/英文系统）
         g_disp.scanline = 30; g_disp.mode = 0; g_disp.filter = 1;
         BuildSettingsRows();
         chk("P18 扫描线取值随配置", (long)(strstr(g_setRows[SET_SCANLINE].value, "30%") != nullptr), 1);
-        chk("P19 缩放取值随配置",   (long)(strstr(g_setRows[SET_SCALE].value, "拉伸") != nullptr), 1);
-        chk("P20 滤波取值随配置",   (long)(strstr(g_setRows[SET_FILTER].value, "双线性") != nullptr), 1);
+        chk("P19 缩放取值随配置",   (long)(strcmp(g_setRows[SET_SCALE].value, T(S_SCALE_FIT)) == 0), 1);
+        chk("P20 滤波取值随配置",   (long)(strcmp(g_setRows[SET_FILTER].value, T(S_FILTER_LINEAR)) == 0), 1);
         g_disp.scanline = 0; g_disp.mode = 1; g_disp.filter = 0;
         BuildSettingsRows();
-        chk("P21 扫描线为 0 时显示关", (long)(strstr(g_setRows[SET_SCANLINE].value, "关") != nullptr), 1);
+        chk("P21 扫描线为 0 时显示关", (long)(strcmp(g_setRows[SET_SCANLINE].value, T(S_SCANLINE_OFF)) == 0), 1);
     }
     // ---- ★ 第 236 轮：帧率限制循环与周期 ----
     chk("P22 帧率循环 0->60", DisplayNextFpsLimit(0), 60);
