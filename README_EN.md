@@ -32,6 +32,14 @@
 
 > 🌱 **Ongoing Development**: This release is not the final version — **Y-Emulator** will continue to receive steady, unhurried updates over time.
 
+> 🛠️ **December 30, 2026 · Latest on `main`**　The current packaged release is **v1.3.1**.
+>
+> This update focuses on **saves, rewind, and NDS dual-screen rendering**. Rewind starts fresh when you switch games. SFC soft resets preserve cartridge SRAM, and NDS imports now retain the full contents of saves larger than 512 KiB, up to 8 MiB.
+>
+> On our Win64 test machine, capturing an NDS rewind snapshot fell from `2.20 ms` to `0.87 ms`. All **120** scaling comparisons produced byte-identical pixels.
+>
+> [Changelog](CHANGELOG.md) · [Save handling](docs/SAVE.md) · [Verification and benchmarks](#-reproducible-verification--benchmark-scope)
+
 ## ✨ Overview
 
 **Y-Emulator** (**Y**) is a cross-platform C++20 multi-system retro emulator engineered around a shared core interface (`IEmulatorCore` / `yeng`) powering native Windows x64, Android, and Linux/macOS CLI builds. Most emulation cores, audio DSP, and both native UI shells are original code written for this project, while Motorola 68000 CPU emulation, YM2151 FM audio, and 68k FPU floating-point arithmetic integrate well-known open-source components (see [Third-Party Components](#-third-party-components--licensing) below).
@@ -41,7 +49,7 @@ Key features:
 - 🎨 **NDS HD 2.0 External 2K Texture Engine**: Non-invasive display-layer replacement supporting 1×–6× (`1536×1152` per screen), BG0–3 (including 256-color extended palettes) + OAM sprites, 16K paged atlases (`atlas.txt`), strict ROM fingerprint isolation, write-epoch key caching, and zero-redundancy 2D skip. **Original ROMs, native VRAM, and save states remain completely untouched.**
 - 🖥️ **Modern Win64 Desktop Frontend**: Native Win32 + GDI+ dark-emerald library with in-place multi-ROM import, instant search, platform filters, favorites & tags, read-only 2K atlas detection, translucent in-game HUD with live HD hit rate, XInput controllers, rewind, save states, and built-in Action Replay cheat engine + memory scanner.
 - 📱 **Native Android Frontend**: 36 pure-Java UI modules + JNI + OpenGL ES shaders (Sharp Bilinear / CRT / LCD / Vibrant) + low-latency AAudio, per-core adaptive virtual controls, free dual-screen layout dragging, zero-permission software mic blow, offline cheat support, and **automatic 2K pack loading on game start**.
-- 🧪 **Reproducible Clean-Clone Verification & Safety Suite**: CMake/CTest + [`tools/ci_report.py`](tools/ci_report.py) verify compilation, 17 bundled open-source fixtures, 23 malformed-input/archive/save/DOS-sandbox checks (`ycore-safety-test`), and Windows ROM-free self-checks (`hmds.exe --selfcheck`), explicitly separating `PASS`, `SKIPPED`, and `NOT-RUN` suites.
+- 🧪 **Reproducible verification** with CMake, CTest and [`tools/ci_report.py`](tools/ci_report.py) covers 17 bundled fixtures, 73 safety and regression checks, and Windows self-checks. Reports distinguish passing, failing, skipped and untested suites.
 - 🔒 **Offline & Privacy-First**: Zero telemetry, zero analytics, zero network calls, and documented local sandbox boundaries in [`SECURITY.md`](SECURITY.md).
 
 ---
@@ -111,7 +119,7 @@ Passing minimal open-source fixtures in a clean clone proves build health, core 
 
 - **Executed & Reproducible in Clean-Clone CI (`PASS / FAIL`)**:
   - `ycore-cli --selftest` (Linux & Windows)
-  - `ycore-safety-test`: **23 checks** covering malformed/truncated ROMs across 13 cores, corrupt ZIP/7z/CSO, ZIP path-traversal confinement, corrupt save states, truncated J2ME RMS, and live DOS `dos_out/` sandbox enforcement (Linux & Windows)
+  - [`ycore-safety-test`](tools/safety_test.cpp) runs **73 checks** on Linux and Windows, including malformed ROMs and archives, DOS sandbox isolation, save integrity, rewind across game sessions, dual-screen scaling, and audio diagnostics.
   - **17 bundled open-source fixtures** with deterministic screen hash verification (Linux & Windows)
   - `hmds.exe --selfcheck`: **14 ROM-free suites (688 assertions)** (Windows)
   - `tools/nds_hd_check.py`: **6 NDS HD 2.0 pixel/atlas parity & fallback suites** (Windows)
@@ -119,7 +127,18 @@ Passing minimal open-source fixtures in a clean clone proves build health, core 
   - External 65816 / SPC700 CPU test vector corpora (not distributed in-repo)
   - Android real-device 60 Hz benchmarks & commercial game compatibility tests (not run in public CI)
 
-### Local Developer Reference Benchmarks (3,802-Tile 2K Pack, Non-CI)
+### NDS Rewind and 2D Scaling · Win64, December 30, 2026
+
+We ran the [bundled NDS fixture](samples/nds-2d-layers.nds) on one Windows 11 machine, alternating between the [two revisions](https://github.com/OouHzj/Y-Emulator/compare/84627b2...5d7c593) over five rounds. The table shows median times for individual operations. Overall frame rates also depend on emulation, composition and display costs.
+
+| Operation | Before | After | Time saved |
+| :--- | ---: | ---: | ---: |
+| Serialize and enqueue one rewind snapshot | 2.201 ms | **0.868 ms** | **60.6%** |
+| Scale one screen to 4× (`1024×768`) | 162.0 μs | **57.8 μs** | **64.3%** |
+| Scale one screen to 5× (`1280×960`) | 230.3 μs | **106.2 μs** | **53.9%** |
+| Scale one screen to 6× (`1536×1152`) | 290.6 μs | **134.6 μs** | **53.7%** |
+
+### Earlier Local Developer Benchmarks (3,802-Tile 2K Pack, Non-CI)
 - **Android (vivo V2199A · ARM64 · 60 Hz)**: 2× `60.0 FPS` (P95 14.86 ms) · 3× `60.0 FPS` (P95 14.72 ms) · 4× 1K `59.9 FPS` (P95 15.66 ms) · 6× 2K `59.0 FPS` (P95 17.97 ms, GL upload 0.95 ms).
 - **Win64 Zero-Redundancy 2K Composition** (60-frame standalone benchmark, 8/8 bitwise-identical): 3× compose P95 `1.843 → 1.412 ms` (-23.4%), 4× `2.578 → 2.153 ms` (-16.5%), 6× `3.497 → 2.838 ms` (-18.9%, total frame P95 `7.818 ms`).
 

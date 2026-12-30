@@ -39,7 +39,7 @@ Y-Emulator/
 
 项目维护两套构建清单：
 1. **跨平台核心构建**（[`CMakeLists.txt`](../CMakeLists.txt)）：显式维护 `YCORE_SOURCES`（含 C 语言源文件如 `src/core/opm.c`，排除模板/被 `#include` 的片段如 `md_m68k_in.cpp`、`md_m68kfpu.cpp`），严禁使用 `file(GLOB_RECURSE)` 无差别吞入 `.cpp`。
-2. **Win64 桌面端构建**（[`tools/build.py`](../tools/build.py)）与 **Android JNI 构建**（`android/app/src/main/cpp/CMakeLists.txt`）：新增或重命名 `src/core/` 下的编译单元时，必须同步更新上述清单并验证 Linux CMake 与 Windows MinGW 双端编过。
+2. **Win64 桌面端构建**（[`tools/build.py`](../tools/build.py)）与 **Android JNI 构建**（[`CMakeLists.txt`](../android/app/src/main/jni/CMakeLists.txt)）也使用显式清单。新增或重命名 `src/core/` 下的编译单元时，请同步更新清单并验证 Linux CMake 与 Windows MinGW 构建。
 
 ---
 
@@ -66,7 +66,25 @@ python tools/build.py
 
 # 4. NDS HD 2.0 6 项逐像素与图集容错验证
 python tools/nds_hd_check.py
+
+# 5. 倒带、画面合成与双屏缓冲专项检查（在仓库根目录执行）
+./build/hmds.exe --rewind-exam
+./build/hmds.exe --nds-render-exam
+./build/hmds.exe --nds-dualscreen-exam
 ```
+
+> 🧪 **存档与倒带回归**　[`ycore-safety-test`](../tools/safety_test.cpp) 会载入内置 NDS 样例，检查截断读档、切换游戏、软复位和倒带采样间隔。测试存档写在独立的临时目录中。桌面端的 `--rewind-exam` 还会回退并重跑 30 帧，比对上下屏画面哈希。
+
+### NDS 单项性能数据的测量方法
+
+[首页性能表](../README.md#-可复现测试与性能基准说明) 对应 `84627b2` 和 `5d7c593` 两次提交。两版均使用 Win64 UCRT64、GCC 16.2.0 和 CMake Release 构建。载入 [`nds-2d-layers.nds`](../samples/nds-2d-layers.nds) 并运行 10 帧后，分别测量以下两项。
+
+| 项目 | 计时范围 | 每组次数 |
+| :--- | :--- | ---: |
+| 倒带快照 | 新建字节缓冲，调用 `SaveState` 后把快照移入 `RewindBuffer`，上限 8 份 / 64 MiB | 40 |
+| 单屏放大 | 固定原生上屏的 `256×192` RGB565 输入，预先分配输出缓冲，仅计 `NdsUpscale2DHiRes` | 30 |
+
+每轮先预热一组，再测 5 组，取每组平均耗时的中位数。新旧版本交替运行 5 轮，最终再取中位数。不同画面中斜线、纯色和纹理的占比会影响耗时。例如同机 6× 放大时，样例上屏耗时降低 53.7%，随机像素输入降低 36.8%。随机像素 3× 测量中耗时增加 1.9%。
 
 ---
 

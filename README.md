@@ -32,6 +32,14 @@
 
 > 🌱 **持续更新说明**：此版本不会是最终版，项目会保持缓慢、稳定的持续更新。
 
+> 🛠️ **2026.12.30 · `main` 开发版更新**　当前下载的正式版仍为 **v1.3.1**。
+>
+> 这次主要打磨了**存档、倒带和 NDS 双屏高清显示**。换游戏后，倒带记录从新游戏开始。SFC 软复位保留电池存档，NDS 修复了大于 512 KiB 的存档导入不完整的问题，最高支持 8 MiB。
+>
+> 本机实测，NDS 单次倒带快照耗时从 `2.20 ms` 降至 `0.87 ms`。高清放大新旧版本对照共 **120 组**，输出像素逐字节一致。
+>
+> [查看本次更新日志](CHANGELOG.md) · [存档与倒带说明](docs/USER_GUIDE.md#四存档与金手指) · [测试与性能数据](#-可复现测试与性能基准说明)
+
 ## ✨ 项目简介
 
 **Y-Emulator**（简称 **Y**）是一套面向 Windows、Android 与 Linux/macOS 的 C++20 多机种复古游戏模拟器工程。项目以统一的核心接口（`IEmulatorCore` / `yeng`）驱动多种主机、掌机、街机与微机模拟核心，并提供轻量无外部 UI 框架依赖的 Windows 桌面端、Android 移动端及跨平台命令行运行器。
@@ -169,16 +177,29 @@ flowchart TB
 | 套件 | 干净克隆可复现？ | CI 运行状态 | 验证内容 |
 | :--- | :---: | :---: | :--- |
 | `ycore-cli --selftest` | ✅ | Linux & Windows CI | 核心门面空载健壮性 |
-| `ycore-safety-test` | ✅ | Linux & Windows CI | **23 项**安全边界检查（13 核畸形/截断 ROM、损坏 ZIP/7z/CSO、路径穿越、截断存档/RMS、DOS `dos_out/` 隔离） |
-| 17 核内置开源夹具确定性校验 | ✅ | Linux & Windows CI | 17 个仓库自带极简开源夹具 ROM 逐帧确定性屏幕哈希 |
+| [`ycore-safety-test`](tools/safety_test.cpp) | ✅ | Linux & Windows CI | **73 项**检查，覆盖畸形 ROM、压缩包与 DOS 沙箱、存档读写、跨游戏倒带隔离、双屏倍率切换与音频诊断 |
+| 17 核内置开源夹具确定性校验 | ✅ | Linux & Windows CI | 运行指定帧数，逐一比对 17 个内置样例的屏幕哈希 |
 | `hmds.exe --selfcheck` | ✅ (Windows) | Windows CI | **14 项无 ROM 自检（688 条断言）**，覆盖显示/统计/SFC/SPC700/音频/Class/JAR/JVM/N64/RMS/DOS/快捷键 |
 | `tools/nds_hd_check.py` | ✅ (Windows) | Windows CI | **6 项** NDS HD 2.0 像素对齐、图集一致与损坏回退验证 |
 | 外部 65816 / SPC700 CPU 向量语料 | ❌ 需自行下载外部语料 | 标注 `SKIPPED` | 仓库不随附第三方大体积 CPU 测试向量集 |
 | Android 真机帧时 & 商业 ROM 验证 | ❌ 需实体设备 / 合法个人 ROM | 标注 `NOT-RUN` | 仓库不含商业 ROM，且公共 CI 无实体手机 |
 
-> 每次正式 Release 均随附对应版本的自动生成测试报告 `TEST_REPORT-v1.3.1.md`。
+> 可在 [GitHub Actions](https://github.com/OouHzj/Y-Emulator/actions/workflows/ci.yml) 查看每次提交的 Linux / Windows 测试报告。正式版的验证结果请以对应 [Release](https://github.com/OouHzj/Y-Emulator/releases) 随附的报告为准。
 
-### 2. 本地开发者实测参考数据（NDS HD 2.0 · 3,802 块 2K 测试图集）
+### 2. NDS 倒带与高清放大实测（2026.12.30 · Win64）
+
+使用仓库自带的 [NDS 2D 多图层样例](samples/nds-2d-layers.nds)，在同一台 Windows 11 电脑上交替运行[优化前后的代码](https://github.com/OouHzj/Y-Emulator/compare/84627b2...5d7c593)，每项取 5 轮耗时中位数。
+
+| 测试项目 | 优化前 | 优化后 | 耗时降低 |
+| :--- | ---: | ---: | ---: |
+| 生成一份 NDS 快照并放入倒带缓冲区 | 2.201 ms | **0.868 ms** | **60.6%** |
+| 4× 单屏 2D 放大（`1024×768`） | 162.0 μs | **57.8 μs** | **64.3%** |
+| 5× 单屏 2D 放大（`1280×960`） | 230.3 μs | **106.2 μs** | **53.9%** |
+| 6× 单屏 2D 放大（`1536×1152`） | 290.6 μs | **134.6 μs** | **53.7%** |
+
+> 📌 **测试范围**　表中只计快照或单屏放大这一步的耗时。实际帧率还受游戏负载、双屏合成和设备性能影响。下方保留此前使用外置图集的整机实测数据。
+
+### 3. 本地开发者实测参考数据（NDS HD 2.0 · 3,802 块 2K 测试图集）
 
 > 以下为开发者本机与实体 Android 设备的参考性能采样（非公共 CI 自动跑出）：
 > - **Android 真机**（vivo V2199A · ARM64 · 60 Hz）：2× (`512×384`) **60.0 FPS** (P95 14.86 ms) · 3× (`768×576`) **60.0 FPS** (P95 14.72 ms) · 4× 1K (`1024×768`) **59.9 FPS** (P95 15.66 ms) · 6× 2K (`1536×1152`) **59.0 FPS** (P95 17.97 ms，GL 上传 0.95 ms)。
@@ -245,6 +266,7 @@ python tools/build_android.py --build
 | [第三方开源组件与许可证 (THIRD_PARTY_NOTICES.md)](THIRD_PARTY_NOTICES.md) | Musashi、Nuked-OPM、SoftFloat、MAME `m68kmmu.h` 完整署名与协议条款 |
 | [安全政策与沙箱边界 (SECURITY.md)](SECURITY.md) | 隐私承诺、DOS `dos/` 与 `dos_out/` 沙箱说明及内存安全测试 |
 | [用户手册 (docs/USER_GUIDE.md)](docs/USER_GUIDE.md) | Windows 现代游戏库、Android 端、快捷键、存档与 NDS HD 2.0 指南 |
+| [卡带存档说明 (docs/SAVE.md)](docs/SAVE.md) | NDS 存档容量、落盘时机、写入失败处理与 GB / GBA / SFC 存档边界 |
 | [安装与构建说明 (docs/INSTALL.md)](docs/INSTALL.md) | 发行版校验、便携模式与各平台编译步骤 |
 | [核心状态与验证边界 (docs/CORE_VERDICTS.md)](docs/CORE_VERDICTS.md) | 18 核 + J2ME 的成熟度分层、组件来源与诚实边界 |
 | [平台兼容性说明 (docs/COMPAT.md)](docs/COMPAT.md) | 各操作系统与硬件环境已测/未测范围 |
