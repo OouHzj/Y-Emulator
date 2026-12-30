@@ -12,6 +12,7 @@
 
 ### 双端版本与升级
 - **Windows x64** 和 **Android** 统一显示 `1.3.2`。Windows 可在 `hmds.exe` 的文件属性中查看版本，也可运行 `hmds.exe --version`。
+- **Windows 便携启动**。修复 `--portable` 被误判为未知参数的问题。只指定 `--rewind` 或 `--portable` 时直接进入游戏库，无需准备默认卡带。
 - **Android** 沿用包名 `ou.zz.hsh` 与原正式版签名，`versionCode` 从 `1911` 升至 `1912`。此前 v1.3.1 的应用信息中显示的 `1.1911` 是旧版本编号，升级时请直接覆盖安装。
 
 ### 卡带存档与即时存档

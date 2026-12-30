@@ -485,15 +485,16 @@ static int RunCrashReport(bool copy)
 //   把工作目录切到 exe 所在目录，等于"配置/存档/截图都跟着 exe 走"。
 static bool ApplyPortableMode(bool forced)
 {
-    char exe[MAX_PATH] = {0};
-    GetModuleFileNameA(nullptr, exe, MAX_PATH);
-    std::string dir(exe);
-    const size_t sp = dir.find_last_of("\\/");
-    if (sp != std::string::npos) dir = dir.substr(0, sp);
-    const std::string flag = dir + "\\portable.flag";
-    if (!forced && GetFileAttributesA(flag.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
-    if (!SetCurrentDirectoryA(dir.c_str())) return false;
-    printf("便携模式：工作目录 = %s\n", dir.c_str());
+    wchar_t exe[32768];
+    const DWORD size = GetModuleFileNameW(nullptr, exe, 32768);
+    if (!size || size >= 32768) return false;
+    std::wstring dir(exe, size);
+    const size_t sp = dir.find_last_of(L"\\/");
+    if (sp == std::wstring::npos) return false;
+    dir.resize(sp + 1);
+    if (!forced && GetFileAttributesW((dir + L"portable.flag").c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    if (!SetCurrentDirectoryW(dir.c_str())) return false;
+    printf("便携模式：使用程序所在目录\n");
     return true;
 }
 // ★ 第 267 轮：统一错误提示（人话 + 原因 + 建议操作），并支持"复制详情"
@@ -4508,8 +4509,7 @@ int wmain(int argc, wchar_t** argv)
 {
     // A plain launch is a library session. Preserve the working directory of
     // shortcuts, tests and portable builds. Explorer may start in build/ itself.
-    const bool startInHome = argc == 1;
-    if (startInHome) {
+    if (argc == 1) {
         DWORD processes[2] = {};
         if (GetConsoleProcessList(processes, 2) == 1) FreeConsole();
         if (GetFileAttributesW(L"rom") == INVALID_FILE_ATTRIBUTES &&
@@ -4519,21 +4519,21 @@ int wmain(int argc, wchar_t** argv)
             GetFileAttributesW(L"hmds.exe") != INVALID_FILE_ATTRIBUTES)
             SetCurrentDirectoryW(L"..");
     }
-        // ★ 第 123 轮：上一轮日志先留档 —— 用户"发现问题后再导出"时，真正有价值的是**上一轮**的日志
+    // Select the portable directory before rotating or opening any log files.
+    bool portable = false;
+    for (int k = 1; k < argc; ++k) {
+        if (wcscmp(argv[k], L"--portable") == 0) portable = true;
+        if (wcscmp(argv[k], L"--secondary") == 0) g_secondary = true;
+    }
+    ApplyPortableMode(portable);
+    // ★ 第 123 轮：上一轮日志先留档 —— 用户"发现问题后再导出"时，真正有价值的是**上一轮**的日志
     //   （本次启动会把 emu_log.txt 清空）。
-    {
+    if (!g_secondary) {
         FILE* prev = FileOpenUTF8("emu_log.txt", "rb");
         if (prev) { fclose(prev); }
         remove("emu_log.prev.txt");
         rename("emu_log.txt", "emu_log.prev.txt");
     }
-    // ★ 第 257 轮：第二实例（--secondary）写独立日志，否则第二个窗口会把主实例的日志截断
-    for (int k = 1; k < argc; k++) {
-        if (argv[k] && wcscmp(argv[k], L"--secondary") == 0) g_secondary = true;
-    }
-    // ★ 第 262 轮：便携模式要在日志打开之前切目录，否则日志还落在原工作目录
-    { bool pf = false; for (int k = 1; k < argc; k++) if (argv[k] && wcscmp(argv[k], L"--portable") == 0) pf = true;
-      ApplyPortableMode(pf); }
     LogInit(g_secondary ? "emu_log2.txt" : "emu_log.txt");
     // ★ 第 128 轮：装上崩溃兜底（结构化异常 / C++ terminate / 信号），并判断上次是否崩过。
     CrashInstallHandlers();
@@ -4883,8 +4883,12 @@ bool startFullscreen = false;                // ★ 第 231 轮：--fullscreen �
     // <on|off>"；on 时可紧跟坐标 x y（缺省沿用最近一次带坐标的 on 事件）。全部事件按帧号排序后逐帧应用
     // "帧号 <= 当前帧 的最近一条生效"。touchseq 优先级最高（在 touchpulse/touchat 之后应用）。
     int  tsFrame[64] = {}; bool tsOn[64] = {}; bool tsHasXY[64] = {}; int tsX[64] = {}, tsY[64] = {}; int tsN = 0;
+    bool startInHome = true;
     for (int i = 1; i < argc; i++) {
         std::wstring w = argv[i];
+        // Library-only options don't imply a request to load rom/game.nds.
+        if (w == L"--portable") continue;  // handled before opening logs
+        if (w != L"--rewind" && w != L"--secondary" && w != L"--exit-after") startInHome = false;
         if (w == L"--test") { testMode = true; if (i + 1 < argc) testFrames = _wtoi(argv[++i]); }
         else if (w == L"--trace") { g_traceOn = true; if (i + 1 < argc) g_traceLimit = _wtoi(argv[++i]); }
         else if (w == L"--tracecpu") { g_traceOn = true; if (i + 1 < argc) g_traceCPU = _wtoi(argv[++i]); }
@@ -5420,7 +5424,7 @@ else if (w == L"--fullscreen") { startFullscreen = true; }   // ★ 第 231 轮
         else if (w == L"--sav-kb")       { savKb = _wtoi(argv[++i]); }
         else if (w == L"--sav-addr")     { g_nds.saveAddrBytesCfg = _wtoi(argv[++i]); }   // 地址字节数（默认 3）
         // ★ 第 67 轮：--exit-after <毫秒> —— 窗口模式跑到指定时长后自动退出（供自动化验收真实窗口路径）
-        else if (w == L"--exit-after")   { exitAfterMs = _wtoi(argv[++i]); }
+        else if (w == L"--exit-after" && i + 1 < argc) { exitAfterMs = _wtoi(argv[++i]); }
         // ★ 第 70 轮：--state-save <路径> <帧>（测试模式到该帧保存）/ --state-load <路径>（启动时装入）
         else if (w == L"--state-save") {
             char b[512] = {0}; WideCharToMultiByte(CP_UTF8, 0, argv[++i], -1, b, 511, nullptr, nullptr); stateSavePath = b;
