@@ -696,7 +696,7 @@ int  NdsGet2DScale();
 void NdsSetHdScale(int scale);   // 同时设置 2D 与 3D，UI/命令行一键入口
 // 2D 帧缓冲的边缘自适应整数倍放大（RGB565 输入/输出；scale=1 时直接 memcpy）
 void NdsUpscale2DHiRes(const uint16_t* src, int w, int h, int scale, uint16_t* dst);
-// 桌面 GUI 用：取 which 屏（0=上/1=下）的当前显示缓冲；高清模式返回内部放大后的缓冲。
+// 桌面和移动端共用。上下屏（0/1）各自持有独立的高清合成缓冲。
 const uint16_t* NdsGetScreenHD(int which, int& w, int& h);
 void NdsResetHiRes3D();
 bool NdsHasHiRes3DFrame();

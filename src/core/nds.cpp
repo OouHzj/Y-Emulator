@@ -1712,40 +1712,37 @@ static inline uint16_t NdsAvg565(uint16_t a, uint16_t b)
 }
 static uint8_t g_ndsHdOpaqueMask[256 * 192];
 
-template <bool HasMask>
-static void NdsUpscale2DHiResImpl(const uint16_t* src, int w, int h, int scale, uint16_t* dst,
-                                  const uint8_t* skipMask)
+// 4x–6x 的角权重只取决于到最近角的距离 d = dx + dy + 1。
+// 先整块写中心色，再写 2d < Scale 的三角形。仅偶数倍率有 2d == Scale 的半色边。
+template <int Scale>
+static inline void NdsWriteHdBlock(uint16_t* dst, int stride, uint16_t center,
+                                    uint16_t tl, uint16_t tr, uint16_t bl, uint16_t br)
 {
-    if (!src || !dst || w <= 0 || h <= 0) return;
-    if (scale < 1) scale = 1;
-    if (scale > kNdsMaxHdScale) scale = kNdsMaxHdScale;
+    for (int y = 0; y < Scale; ++y)
+        std::fill_n(dst + y * stride, Scale, center);
+    if (tl == center && tr == center && bl == center && br == center) return;
+
+    auto corner = [&](uint16_t* origin, int sx, int sy, uint16_t color) {
+        if (color == center) return;
+        const uint16_t half = NdsAvg565(center, color);
+        for (int y = 0; y < Scale / 2; ++y) {
+            uint16_t* row = origin + y * sy;
+            const int count = (Scale - 1) / 2 - y;
+            for (int x = 0; x < count; ++x) row[x * sx] = color;
+            if constexpr (Scale % 2 == 0) row[count * sx] = half;
+        }
+    };
+    uint16_t* bottom = dst + (Scale - 1) * stride;
+    corner(dst,                 1,  stride, tl);
+    corner(dst + Scale - 1,    -1,  stride, tr);
+    corner(bottom,              1, -stride, bl);
+    corner(bottom + Scale - 1, -1, -stride, br);
+}
+
+template <bool HasMask, int scale>
+static void NdsUpscaleFixed(const uint16_t* src, int w, int h, uint16_t* dst, const uint8_t* skipMask)
+{
     const int dw = w * scale;
-    if (scale == 1) {
-        if constexpr (!HasMask) {
-            std::memcpy(dst, src, (size_t)w * h * sizeof(uint16_t));
-        } else {
-            for (int i = 0; i < w * h; ++i) {
-                if (!skipMask[i]) dst[i] = src[i];
-            }
-        }
-        return;
-    }
-    // 4..6 倍的每个子像素只和最近的角混合。距离用半个子像素为单位，
-    // 输出格中心在分界线上的权重为 1/2。轴线、平坦区仍沿用 2x/3x 的判定。
-    struct Corner { int index, weight; };
-    Corner corners[kNdsMaxHdScale][kNdsMaxHdScale];
-    if (scale >= 4) {
-        for (int y = 0; y < scale; ++y) {
-            for (int x = 0; x < scale; ++x) {
-                const bool left = 2 * x + 1 < scale, top = 2 * y + 1 < scale;
-                const int dx = left ? x : scale - 1 - x;
-                const int dy = top ? y : scale - 1 - y;
-                const int delta = scale - 2 * (dx + dy + 1);
-                corners[y][x] = { (top ? 0 : 2) + (left ? 0 : 1),
-                                  delta > 0 ? 256 : (delta == 0 ? 128 : 0) };
-            }
-        }
-    }
     // R1895 / R1897 / R1911: 严格正交四邻 + 反串线 + 平坦区快速路径 + 2K全不透明块跳过零冗余写。
     for (int y = 0; y < h; ++y) {
         const uint16_t* rowC = src + (size_t)y * w;
@@ -1790,21 +1787,9 @@ static void NdsUpscale2DHiResImpl(const uint16_t* src, int w, int h, int scale, 
 
             uint16_t* r0 = dst + (size_t)(y * scale) * dw + (size_t)(x * scale);
             uint16_t* r1 = r0 + dw;
-            if (scale >= 4) {
-                const uint16_t colors[] = { tl, tr, bl, br };
-                const bool flat = tl == e && tr == e && bl == e && br == e;
-                for (int dy = 0; dy < scale; ++dy) {
-                    uint16_t* row = r0 + (size_t)dy * dw;
-                    if (flat) {
-                        std::fill_n(row, scale, e);
-                    } else {
-                        for (int dx = 0; dx < scale; ++dx) {
-                            const Corner& c = corners[dy][dx];
-                            row[dx] = NdsMix565(e, colors[c.index], c.weight);
-                        }
-                    }
-                }
-            } else if (scale == 2) {
+            if constexpr (scale >= 4) {
+                NdsWriteHdBlock<scale>(r0, dw, e, tl, tr, bl, br);
+            } else if constexpr (scale == 2) {
                 if (tl == e && tr == e && bl == e && br == e) {
                     r0[0] = e; r0[1] = e;
                     r1[0] = e; r1[1] = e;
@@ -1833,6 +1818,34 @@ static void NdsUpscale2DHiResImpl(const uint16_t* src, int w, int h, int scale, 
                 }
             }
         }
+    }
+}
+
+template <bool HasMask>
+static void NdsUpscale2DHiResImpl(const uint16_t* src, int w, int h, int scale, uint16_t* dst,
+                                  const uint8_t* skipMask)
+{
+    if (!src || !dst || w <= 0 || h <= 0) return;
+    if (scale < 1) scale = 1;
+    if (scale > kNdsMaxHdScale) scale = kNdsMaxHdScale;
+    if (scale == 1) {
+        if constexpr (!HasMask) {
+            std::memcpy(dst, src, (size_t)w * h * sizeof(uint16_t));
+        } else {
+            for (int i = 0; i < w * h; ++i) {
+                if (!skipMask[i]) dst[i] = src[i];
+            }
+        }
+        return;
+    }
+    // Dispatch once per image so the inner loop has constant block dimensions.
+    static_assert(kNdsMaxHdScale == 6);
+    switch (scale) {
+        case 2: NdsUpscaleFixed<HasMask, 2>(src, w, h, dst, skipMask); break;
+        case 3: NdsUpscaleFixed<HasMask, 3>(src, w, h, dst, skipMask); break;
+        case 4: NdsUpscaleFixed<HasMask, 4>(src, w, h, dst, skipMask); break;
+        case 5: NdsUpscaleFixed<HasMask, 5>(src, w, h, dst, skipMask); break;
+        case 6: NdsUpscaleFixed<HasMask, 6>(src, w, h, dst, skipMask); break;
     }
 }
 }  // namespace

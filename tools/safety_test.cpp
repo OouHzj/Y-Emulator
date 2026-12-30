@@ -13,6 +13,7 @@
 #include "core/rms.h"
 #include "core/zipfile.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -286,6 +287,24 @@ int main()
         yeng::RunFrames(1);
         Check("new session gets a full sampling interval", !yeng::RewindAvailable());
         yeng::RunFrames(1);
+        bool screensOk = true;
+        for (int scale : {2, 3, 4, 5, 6, 2, 1}) {
+            yeng::SetNdsHdScale(scale);
+            int w0, h0, w1, h1;
+            const auto* top = yeng::Screen(0, w0, h0);
+            const auto* bottom = yeng::Screen(1, w1, h1);
+            if (!top || !bottom || top == bottom || w0 != 256 * scale || h0 != 192 * scale ||
+                w0 != w1 || h0 != h1) {
+                screensOk = false;
+                break;
+            }
+            std::vector<uint16_t> expected(w0 * h0);
+            NdsUpscale2DHiRes(g_nds.screenTop, 256, 192, scale, expected.data());
+            screensOk &= std::equal(expected.begin(), expected.end(), top);
+            NdsUpscale2DHiRes(g_nds.screenBot, 256, 192, scale, expected.data());
+            screensOk &= std::equal(expected.begin(), expected.end(), bottom);
+        }
+        Check("2D fixture keeps independent screen pixels across HD scale changes", screensOk);
         yeng::Unload();
         Check("unload releases rewind history", !yeng::RewindAvailable());
         yeng::RewindConfigure(false, 1, 4096, 1);

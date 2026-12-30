@@ -6,7 +6,6 @@
 #include "core_api.h"
 #include "core_registry.h"   // R1314
 #include "android_bridge.h"  // R1812: BatteryHash64 / IsAllSameByte / AtomicWriteFile / ReadBinaryFile
-#include "nds_hd.h"
 #include "nds.h"             // R1839: NDS 合盖/吹麦/RTC 外设控制 + R1869: NDS BIOS/固件热挂载
 #include "nds_hw3d.h"        // R1862: 真机 NDS 2x/3x 高分 3D 硬件合成
 #include "gba.h"             // R1869: GBA 16KB BIOS 热挂载
@@ -307,36 +306,11 @@ const uint16_t* Screen(int which, int& w, int& h)
     if (!base) { w = h = 0; return nullptr; }
     w = g_core->ScreenWidth();
     h = g_core->ScreenHeight();
-    const int scale2d = NdsGet2DScale();
-    const int scale3d = NdsGet3DScale();
-    if (scale2d > 1 && w == 256 && h == 192 && g_core->ScreenCount() == 2) {
-        // R1895 / R1897: 全屏高清 —— 仅对双屏 NDS 生效（不误伤 SMS/MSX 256x192），上下双屏使用独立缓冲避免指针互踩。
-        const int hw = w * scale2d;
-        const int hh = h * scale2d;
-        const int slot = (which == 1) ? 1 : 0;
-        std::vector<uint16_t>& hiBuf = g_ndsHiScreen[slot];
-        hiBuf.resize((size_t)hw * (size_t)hh);
-        const int engAScr = NdsIsEngineAOnTop() ? 0 : 1;
-        if (which == engAScr && scale3d == scale2d) {
-            int hwW = 0, hwH = 0, hwSc = 1;
-            if (nds3d::HasHiResFrame(hwW, hwH, hwSc) && hwW == hw && hwH == hh && hwSc == scale2d) {
-                nds3d::BuildHiResComposite(base, hiBuf.data(), scale2d);
-            } else {
-                int bufW = 0, bufH = 0;
-                const uint16_t* hi3d = NdsGetHiRes3DBuf(bufW, bufH);
-                if (bufW != hw || bufH != hh) hi3d = nullptr;
-                NdsBuildHiResComposite(base, w, h, scale2d, hi3d, hiBuf.data());
-            }
-        } else {
-            NdsUpscale2DHiRes(base, w, h, scale2d, hiBuf.data());
-        }
-        ndshd::Apply(slot, base, scale2d, hiBuf.data());
-        w = hw;
-        h = hh;
-        return hiBuf.data();
-    }
-    const int hiScale = scale3d;
-    if (hiScale > 1 && w == 256 && h == 192 && g_core->ScreenCount() == 2) {
+    if (g_core->ScreenCount() != 2 || w != 256 || h != 192) return base;
+    // Share the desktop compositor, including the opaque HD tile skip mask.
+    if (NdsGet2DScale() > 1) return NdsGetScreenHD(which, w, h);
+    const int hiScale = NdsGet3DScale();
+    if (hiScale > 1) {
         const int engAScr = NdsIsEngineAOnTop() ? 0 : 1;
         if (which == engAScr) {
             const int hw = w * hiScale;
