@@ -2045,9 +2045,7 @@ static bool DoSaveStateToSlot()
     const std::string sp = StatePathDefault();
     std::vector<u8> st;
     if (!g_core || !g_core->SaveState(st) || st.empty()) { LOGW("存档: 该核不支持或序列化出错"); return false; }
-    FILE* f = FileOpenUTF8(sp.c_str(), "wb");
-    const bool ok = f && fwrite(st.data(), 1, st.size(), f) == st.size();
-    if (f) fclose(f);
+    const bool ok = yandroid::AtomicWriteFile(sp, st.data(), st.size());
     if (!ok) { LOGW("存档: 写盘失败（%s）", sp.c_str()); return false; }
     std::string tp = sp.substr(0, sp.size() - 6) + ".bmp";
     const bool thumb = SaveStateThumb(tp);
@@ -3081,8 +3079,8 @@ bool StartGame(const std::string& path)
                 size_t dot = ap.find_last_of('.');
                 if (dot != std::string::npos) ap = ap.substr(0, dot);
                 ap += ".auto.state";
-                FILE* f = FileOpenUTF8(ap.c_str(), "wb");
-                if (f) { fwrite(st.data(), 1, st.size(), f); fclose(f); }
+                if (!yandroid::AtomicWriteFile(ap, st.data(), st.size()))
+                    LOGW("游戏库: 自动存档写入失败（%s）", ap.c_str());
             }
         }
         if (!strcmp(g_core->CoreName(), "sfc") && !g_curRomPath.empty())
@@ -3092,11 +3090,8 @@ bool StartGame(const std::string& path)
     if (!c->LoadROM(path, err)) { LOGW("主界面: 载入失败 %s（%s）", path.c_str(), err.c_str()); return false; }
     c->Reset();
     if (c == CoreById("nds")) {
-        // The NDS instance is reused. resize alone keeps bytes from the previous game.
-        g_nds.save.assign(0x80000, 0xFF);
-        g_nds.saveDirty = false;
         g_nds.savePath = path.substr(0, path.find_last_of('.')) + ".sav";
-        if (!g_nds.SaveLoadFile(g_nds.savePath) && FileExistsUTF8(g_nds.savePath)) {
+        if (!g_nds.SaveLoadFile(g_nds.savePath) && !yandroid::IsMissingFile(g_nds.savePath)) {
             LOGW("游戏库: 存档无法读取，禁止覆盖 %s", g_nds.savePath.c_str());
             g_nds.savePath.clear();
         }
@@ -7098,6 +7093,11 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
             }
             g_nds.savePath = sp;
             if (!g_nds.SaveLoadFile(sp)) {
+                if (!yandroid::IsMissingFile(sp)) {
+                    LOGE("存档: 无法载入已有存档，已取消启动以免覆盖 %s", sp.c_str());
+                    return 1;
+                }
+                if (savKb > 8192) { LOGE("存档: 容量不能超过 8192 KB"); return 1; }
                 if (savKb > 0) g_nds.save.assign((size_t)savKb * 1024, 0xFF);
                 LOGI("存档: 未找到 %s ⇒ 新建空白 %zu KB（地址字节数=%d）", sp.c_str(), g_nds.save.size() / 1024, g_nds.SaveAddrBytes());
             }
@@ -8266,9 +8266,7 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
         }
         std::vector<u8> st;
         if (g_core->SaveState(st) && !st.empty()) {
-            FILE* f = FileOpenUTF8(ap.c_str(), "wb");
-            const bool ok = f && fwrite(st.data(), 1, st.size(), f) == st.size();
-            if (f) fclose(f);
+            const bool ok = yandroid::AtomicWriteFile(ap, st.data(), st.size());
             if (ok) LOGI("外壳: 退出自动存档 → %s（%zu 字节）", ap.c_str(), st.size());
             else    LOGW("外壳: 退出自动存档写盘失败（%s）", ap.c_str());
         }

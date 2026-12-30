@@ -11,6 +11,7 @@
 // ============================================================================
 #include "nds.h"
 #include "nds_hd.h"
+#include "android_bridge.h"
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -21,19 +22,12 @@ constexpr u32 kMagic = 0x53534D48;   // 'HMSS'
 constexpr u32 kVer   = 2;
 
 struct Writer {
-    FILE* f = nullptr;
-    std::vector<u8>* mem = nullptr;
-    bool ok = true;
+    std::vector<u8>& mem;
     template <typename T> void put(const T& v) { blob(&v, sizeof(T)); }
     void blob(const void* p, size_t n) {
-        if (!ok || n == 0) return;
-        if (mem) {
-            const size_t o = mem->size();
-            mem->resize(o + n);
-            std::memcpy(mem->data() + o, p, n);
-        } else if (f) {
-            if (fwrite(p, 1, n, f) != n) ok = false;
-        }
+        if (n == 0) return;
+        const auto* first = static_cast<const u8*>(p);
+        mem.insert(mem.end(), first, first + n);
     }
 };
 
@@ -250,11 +244,12 @@ static void FinalizeNdsLoad(Self& s, u32 ver)
 
 bool NDS::SaveState(const std::string& path, std::string& err)
 {
-    Writer w; w.f = FileOpenUTF8(path.c_str(), "wb");
-    if (!w.f) { err = "无法创建状态文件"; return false; }
-    WriteNdsBody(*this, w);
-    if (fclose(w.f) != 0) w.ok = false;
-    if (!w.ok) { err = "写入中断（磁盘满？）"; return false; }
+    std::vector<u8> state;
+    if (!SaveStateMem(state)) { err = "无法生成状态快照"; return false; }
+    if (!yandroid::AtomicWriteFile(path, state.data(), state.size())) {
+        err = "无法写入或替换状态文件";
+        return false;
+    }
     LOGI("状态: 已保存 %s（帧 %llu，含 4MB 主存 + 656KB VRAM）", path.c_str(), (unsigned long long)frameCount);
     return true;
 }
@@ -263,10 +258,12 @@ bool NDS::SaveStateMem(std::vector<u8>& out)
 {
     if (!mainRAM) return false;
     out.clear();
-    out.reserve(5200000);
-    Writer w; w.mem = &out;
+    Reader layout;
+    ReadNdsBody(*this, layout, kVer);
+    out.reserve(sizeof(kMagic) + sizeof(kVer) + layout.bytes);
+    Writer w{out};
     WriteNdsBody(*this, w);
-    return w.ok && !out.empty();
+    return true;
 }
 
 bool NDS::LoadState(const std::string& path, std::string& err)

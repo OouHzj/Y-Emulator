@@ -9,6 +9,8 @@
 #include "common.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1208,9 +1210,18 @@ std::string BatterySavePath(const std::string& stateDir,
     return dir + "/sram/" + safeCore + "_" + hex + "_" + base + ".sav";
 }
 
+bool IsMissingFile(const std::string& path)
+{
+    if (path.empty()) return false;
+    std::error_code ec;
+    const std::u8string name(reinterpret_cast<const char8_t*>(path.data()), path.size());
+    return std::filesystem::symlink_status(std::filesystem::path(name), ec).type() ==
+           std::filesystem::file_type::not_found;
+}
+
 bool AtomicWriteFile(const std::string& path, const uint8_t* data, size_t size)
 {
-    if (path.empty() || (!data && size > 0u)) return false;
+    if (path.empty() || path.find('\0') != std::string::npos || (!data && size > 0u)) return false;
 
     std::error_code ec;
     const std::u8string u8path(reinterpret_cast<const char8_t*>(path.data()), path.size());
@@ -1221,33 +1232,33 @@ bool AtomicWriteFile(const std::string& path, const uint8_t* data, size_t size)
         if (ec) return false;
     }
 
-    const std::string tmpPath = path + ".tmp";
-    FILE* fp = FileOpenUTF8(tmpPath.c_str(), "wb");
+    // Same directory for an atomic replacement. Exclusive creation keeps concurrent
+    // writers and any leftover scratch files independent, even across processes.
+    static std::atomic<unsigned> serial{0};
+    FILE* fp = nullptr;
+    std::string tmpPath;
+    for (int attempt = 0; attempt < 64; ++attempt) {
+        tmpPath = path + ".tmp." + std::to_string(serial.fetch_add(1, std::memory_order_relaxed));
+        fp = FileOpenUTF8(tmpPath.c_str(), "wbx");
+        if (fp || errno != EEXIST) break;
+    }
     if (!fp) return false;
     const size_t wr = (size > 0u) ? std::fwrite(data, 1, size, fp) : 0u;
     const int flRc = std::fflush(fp);
     const int clRc = std::fclose(fp);
-    if (wr != size || flRc != 0 || clRc != 0) {
-        std::error_code rmEc;
-        const std::u8string u8tmp(reinterpret_cast<const char8_t*>(tmpPath.data()), tmpPath.size());
-        std::filesystem::remove(std::filesystem::path(u8tmp), rmEc);
-        return false;
-    }
-
     const std::u8string u8tmp(reinterpret_cast<const char8_t*>(tmpPath.data()), tmpPath.size());
     const std::filesystem::path tmp(u8tmp);
-    std::filesystem::rename(tmp, dst, ec);
-    if (ec) {
-        std::error_code rmEc;
-        std::filesystem::remove(dst, rmEc);
-        ec.clear();
+    if (wr == size && flRc == 0 && clRc == 0) {
+#ifdef _WIN32
+        if (MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+#else
         std::filesystem::rename(tmp, dst, ec);
-        if (ec) {
-            std::filesystem::remove(tmp, rmEc);
-            return false;
-        }
+        if (!ec) return true;
+#endif
     }
-    return true;
+    // Never unlink the previous save to retry a failed rename.
+    std::filesystem::remove(tmp, ec);
+    return false;
 }
 
 bool ReadBinaryFile(const std::string& path, std::vector<uint8_t>& out, size_t maxBytes)

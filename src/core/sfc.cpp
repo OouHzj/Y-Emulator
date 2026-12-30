@@ -5,6 +5,7 @@
 // 规格出处：tools/ref/fullsnes.txt（nocash）。
 // ============================================================================
 #include "sfc.h"
+#include "android_bridge.h"
 
 // ======================== 65816 操作码表 ========================
 namespace {
@@ -316,12 +317,8 @@ std::string SFC::DefaultSavPath(const std::string& romPath)
 
 bool SFC::SaveSRAM(const std::string& path)
 {
-    FILE* f = FileOpenUTF8(path.c_str(), "wb");
-    if (!f) return false;
     const size_t want = (size_t)(sramSize > 0 ? sramSize : 0x2000);
-    const size_t put = fwrite(sram, 1, want, f);      // 文件尺寸 = 声明的容量
-    fclose(f);
-    return put == want;
+    return want <= sizeof(sram) && yandroid::AtomicWriteFile(path, sram, want);
 }
 
 bool SFC::LoadSRAM(const std::string& path)

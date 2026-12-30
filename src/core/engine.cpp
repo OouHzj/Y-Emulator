@@ -47,7 +47,7 @@ namespace {
 
 IEmulatorCore* g_core = nullptr;
 uint64_t g_lastBattHash = 0;
-bool g_hasBattBaseline = false;
+std::string g_battBaselinePath;
 uint32_t g_keys1 = 0, g_keys2 = 0;
 bool g_touchDown = false;
 int g_touchX = 0, g_touchY = 0;
@@ -150,8 +150,6 @@ int Load(const std::string& coreId, const std::string& romPath, std::string& err
     NdsResetInterpState();
     GbaResetInterpState();
     g_core = c;
-    g_lastBattHash = 0;
-    g_hasBattBaseline = false;
     g_romGameCode = yandroid::ExtractRomGameCodeFromFile(c->CoreName(), romPath);
     return 0;
 }
@@ -162,7 +160,7 @@ void Unload()
     NdsResetInterpState();
     GbaResetInterpState();
     g_lastBattHash = 0;
-    g_hasBattBaseline = false;
+    g_battBaselinePath.clear();
     g_keys1 = g_keys2 = 0;
     g_touchDown = false;
     g_touchX = g_touchY = 0;
@@ -388,13 +386,14 @@ bool HasBattery()
 bool LoadBatteryFile(const std::string& savPath)
 {
     if (!g_core || !g_core->HasBatterySave() || savPath.empty()) return false;
+    g_battBaselinePath.clear();
     std::vector<u8> data;
     if (!yandroid::ReadBinaryFile(savPath, data)) return false;
     if (!g_core->ImportBattery(data)) return false;
     std::vector<u8> cur;
     if (g_core->ExportBattery(cur) && !cur.empty()) {
         g_lastBattHash = yandroid::BatteryHash64(cur.data(), cur.size());
-        g_hasBattBaseline = true;
+        g_battBaselinePath = savPath;
     }
     return true;
 }
@@ -404,19 +403,20 @@ bool FlushBatteryFile(const std::string& savPath, bool force)
     if (!g_core || !g_core->HasBatterySave() || savPath.empty()) return false;
     std::vector<u8> cur;
     if (!g_core->ExportBattery(cur) || cur.empty()) return false;
-    // 未初始化（全 0x00 或全 0xFF）且从未有已落盘基线时跳过写盘，避免生成垃圾空档
-    if (!g_hasBattBaseline && yandroid::IsAllSameByte(cur.data(), cur.size())) {
-        return false;
+    const bool hasBaseline = g_battBaselinePath == savPath;
+    if (!hasBaseline) {
+        // A failed import must not let a later autosave replace an unreadable file.
+        if (yandroid::IsAllSameByte(cur.data(), cur.size()) || !yandroid::IsMissingFile(savPath)) return false;
     }
     const uint64_t h = yandroid::BatteryHash64(cur.data(), cur.size());
-    if (!force && g_hasBattBaseline && h == g_lastBattHash) {
+    if (!force && hasBaseline && h == g_lastBattHash) {
         return false;
     }
     if (!yandroid::AtomicWriteFile(savPath, cur.data(), cur.size())) {
         return false;
     }
     g_lastBattHash = h;
-    g_hasBattBaseline = true;
+    g_battBaselinePath = savPath;
     g_core->ClearBatteryDirty();
     return true;
 }

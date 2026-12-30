@@ -8,9 +8,11 @@
 #include "core/archive7z.h"
 #include "core/dos.h"
 #include "core/engine.h"
+#include "core/nds.h"
 #include "core/rms.h"
 #include "core/zipfile.h"
 
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -166,9 +168,13 @@ int main()
     namespace fs = std::filesystem;
     std::error_code ec;
     const fs::path origCwd = fs::current_path(ec);
-    const fs::path tmpDir = fs::temp_directory_path(ec) / "ycore_safety_test_tmp";
-    fs::remove_all(tmpDir, ec);
-    fs::create_directories(tmpDir, ec);
+    // Don't delete another test process's files when CTest and the report run together.
+    const fs::path tmpDir = fs::temp_directory_path(ec) /
+        ("ycore_safety_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    if (ec || !fs::create_directory(tmpDir, ec)) {
+        std::puts("[FAIL] cannot create isolated test directory");
+        return 1;
+    }
 
     // 1. Malformed / empty / truncated ROMs across core loaders
     const fs::path emptyFile = tmpDir / "empty.bin";
@@ -202,8 +208,63 @@ int main()
     // 2. Corrupt / truncated save states must be rejected cleanly
     {
         Check("LoadState rejects empty blob when unloaded", !yeng::LoadState(""));
+        const auto samples = fs::path(__FILE__).parent_path().parent_path() / "samples";
+        std::string err, state;
+        Check("load bundled NDS fixture", yeng::Load("nds", (samples / "nds-2d.nds").string(), err) == 0);
+        yeng::RunFrames(2);
+        Check("save live NDS state", yeng::SaveState(state) && state.size() > 8);
+        yeng::RunFrames(1);
+        const auto frame = g_nds.frameCount;
         Check("LoadState rejects garbage magic", !yeng::LoadState("NOT_A_VALID_STATE_HEADER_1234567890"));
         Check("LoadState rejects truncated header", !yeng::LoadState("HMDSSAV"));
+        Check("truncated live state rejected before frame changes",
+              !yeng::LoadState(state.substr(0, state.size() / 2)) && g_nds.frameCount == frame);
+        Check("complete snapshot restores earlier frame", yeng::LoadState(state) && g_nds.frameCount + 1 == frame);
+        const auto slot = (tmpDir / "slot.state").string();
+        std::vector<uint8_t> diskState, memoryState;
+        Check("file and memory snapshots use identical bytes",
+              g_nds.SaveStateMem(memoryState) && g_nds.SaveState(slot, err) &&
+              yandroid::ReadBinaryFile(slot, diskState) && diskState == memoryState);
+        yeng::RunFrames(1);
+        Check("saved file loads at original frame", g_nds.LoadState(slot, err) && g_nds.frameCount + 1 == frame);
+
+        const auto sav = (tmpDir / "saves" / "game.sav").string();
+        std::vector<uint8_t> first(512 * 1024, 0x5a);
+        first.front() = 0x34;
+        std::vector<uint8_t> large(1024 * 1024, 0xee);
+        large.front() = 0x81;
+        large.back() = 0x42;
+        Check("create battery file", yandroid::AtomicWriteFile(sav, first.data(), first.size()));
+        Check("replace existing battery file", yandroid::AtomicWriteFile(sav, large.data(), large.size()));
+        Check("import entire battery including bytes above 512 KiB", yeng::LoadBatteryFile(sav) && g_nds.save == large);
+        g_nds.saveDirty = true;
+        g_nds.savePath = sav;
+        Check("empty battery leaves current data and dirty flag intact",
+              !g_nds.SaveLoadFile(emptyFile.string()) && g_nds.save == large && g_nds.saveDirty);
+        Check("new ROM starts with independent blank battery",
+              yeng::Load("nds", (samples / "nds-2d-layers.nds").string(), err) == 0 &&
+              g_nds.save == std::vector<uint8_t>(512 * 1024, 0xff) && !g_nds.saveDirty && g_nds.savePath.empty());
+        Check("new game does not flush previous game's battery", !yeng::FlushBatteryFile(sav, false));
+        Check("load previous save from disk", g_nds.SaveLoadFile(sav) && g_nds.save == large);
+        const fs::path blocked = tmpDir / "blocked.sav";
+        fs::create_directory(blocked, ec);
+        g_nds.saveDirty = true;
+        Check("failed replace preserves destination directory",
+              !yandroid::AtomicWriteFile(blocked.string(), first.data(), first.size()) && fs::is_directory(blocked));
+        Check("failed battery write remains retryable", !g_nds.SaveWriteFile(blocked.string()) && g_nds.saveDirty);
+        Check("failed save-state write preserves directory", !g_nds.SaveState(blocked.string(), err) && fs::is_directory(blocked));
+        g_nds.save = first;
+        Check("successful retry clears dirty flag", g_nds.SaveWriteFile(sav) && !g_nds.saveDirty);
+        std::vector<uint8_t> readback;
+        Check("retry replaced entire file", yandroid::ReadBinaryFile(sav, readback) && readback == first);
+        Check("failed battery import cannot be overwritten by periodic flush",
+              !yeng::LoadBatteryFile(emptyFile.string()) && !yeng::FlushBatteryFile(emptyFile.string(), false) &&
+              fs::file_size(emptyFile) == 0);
+        const auto fresh = (tmpDir / "fresh.sav").string();
+        Check("missing battery can be created and unchanged data is skipped",
+              !yeng::LoadBatteryFile(fresh) && yeng::FlushBatteryFile(fresh, false) &&
+              !yeng::FlushBatteryFile(fresh, false) && yandroid::ReadBinaryFile(fresh, readback) && readback == first);
+        yeng::Unload();
     }
 
     // 3. Corrupt ZIP / truncated ZIP / path-traversal ZIP containment

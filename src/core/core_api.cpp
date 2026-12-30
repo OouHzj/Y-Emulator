@@ -277,9 +277,8 @@ struct NdsCore : IEmulatorCore {
         return true;
     }
     bool ImportBattery(const std::vector<u8>& in) override {
-        if (in.empty() || g_nds.save.empty()) return false;
-        const size_t n = std::min(in.size(), g_nds.save.size());
-        std::memcpy(g_nds.save.data(), in.data(), n);
+        if (in.empty() || in.size() > 0x800000 || g_nds.save.empty()) return false;
+        g_nds.save = in;  // Match NDS::SaveLoadFile, including saves larger than the default 512 KiB.
         g_nds.saveDirty = false;
         return true;
     }

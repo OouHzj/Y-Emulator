@@ -2,6 +2,7 @@
 #include "nds.h"
 #include "nds_hw3d.h"
 #include "nds_hd.h"
+#include "android_bridge.h"
 #include <chrono>   // R1266: 分项计时
 #include <ctime>
 #include <cstdlib>
@@ -596,29 +597,23 @@ bool NDS::SaveAuxTransfer(u8 out, u8* in)
 // ---- .sav 落盘 / 载入 ----
 bool NDS::SaveLoadFile(const std::string& path)
 {
-    FILE* f = FileOpenUTF8(path.c_str(), "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long n = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (n <= 0 || n > 0x800000) { fclose(f); LOGW("存档: %s 尺寸异常（%ld）⇒ 忽略", path.c_str(), n); return false; }
-    save.assign((size_t)n, 0xFF);                      // ★ 文件尺寸即保存容量（检测优先于默认值）
-    size_t rd = fread(save.data(), 1, (size_t)n, f);
-    fclose(f);
+    std::vector<u8> bytes;
+    if (!yandroid::ReadBinaryFile(path, bytes, 0x800000)) return false;
+    save.swap(bytes);   // 读取完整后再按文件尺寸切换保存容量
     saveDirty = false;
-    LOGI("存档: 载入 %s（%zu 字节，地址字节数=%d）", path.c_str(), rd, SaveAddrBytes());
+    LOGI("存档: 载入 %s（%zu 字节，地址字节数=%d）", path.c_str(), save.size(), SaveAddrBytes());
     return true;
 }
 
 bool NDS::SaveWriteFile(const std::string& path)
 {
     if (save.empty()) return false;
-    FILE* f = FileOpenUTF8(path.c_str(), "wb");
-    if (!f) { LOGW("存档: 写入 %s 失败", path.c_str()); return false; }
-    size_t wr = fwrite(save.data(), 1, save.size(), f);
-    fclose(f);
+    if (!yandroid::AtomicWriteFile(path, save.data(), save.size())) {
+        LOGW("存档: 写入 %s 失败", path.c_str());
+        return false;
+    }
     saveDirty = false;
-    LOGI("存档: 已写入 %s（%zu 字节）", path.c_str(), wr);
+    LOGI("存档: 已写入 %s（%zu 字节）", path.c_str(), save.size());
     return true;
 }
 
@@ -1090,8 +1085,10 @@ bool NDS::LoadROM(const std::string& path, std::string& err)
     }
     LOGI("ROM 载入: %s [%s] ARM9 0x%X+0x%X(入口 0x%X) ARM7 0x%X+0x%X(入口 0x%X)",
          romTitle.c_str(), gameCode.c_str(), arm9RomOff, arm9Size, arm9Entry, arm7RomOff, arm7Size, arm7Entry);
-    // 存档：按游戏代码命名保存
-    save.resize(0x80000, 0xFF);
+    // 核实例会跨游戏复用。新卡带从空白芯片开始，软复位则保留已有存档。
+    save.assign(0x80000, 0xFF);
+    saveDirty = false;
+    savePath.clear();
     loaded = true;
     ndshd::Attach(*this);
     return true;

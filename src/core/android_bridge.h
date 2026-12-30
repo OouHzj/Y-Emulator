@@ -200,6 +200,8 @@ std::string BatterySavePath(const std::string& stateDir,
                             const std::string& romPath);
 uint64_t BatteryHash64(const uint8_t* data, size_t size);
 bool IsAllSameByte(const uint8_t* data, size_t size);
+// True only for a missing file. An inaccessible path must not be treated as a new save.
+bool IsMissingFile(const std::string& path);
 bool AtomicWriteFile(const std::string& path, const uint8_t* data, size_t size);
 bool ReadBinaryFile(const std::string& path, std::vector<uint8_t>& out, size_t maxBytes = 8u * 1024u * 1024u);
 
