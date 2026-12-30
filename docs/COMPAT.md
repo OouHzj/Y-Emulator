@@ -10,7 +10,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Linux x86_64** | CMake + GCC/Clang (C++20) | `ycore-cli`、`ycore-safety-test`、可选 `ycore-sdl` | **已接入 GitHub Actions**（编译 + CTest + `ci_report.py`） | 安装 `libsdl2-dev` 时自动构建窗口版 `ycore-sdl` |
 | **Windows x64** | MinGW-w64 (UCRT64) + Python / CMake | `hmds.exe`（Win32 + GDI+ 现代游戏库）、`ycore-cli`、`ycore-safety-test` | **已接入 GitHub Actions**（0 警告构建 + 14 项自检 + NDS HD 检查 + CTest） | 原生支持 XInput 手柄与 waveOut 音频 |
-| **Android** | Gradle 8.7 + Android NDK (`arm64-v8a` / `armeabi-v7a` / `x86_64`) | `Y-Emulator-v1.3.1-android.apk` | 暂未在公共 CI 跑实体真机；本地真机验证环境为 vivo V2199A (ARM64, 60 Hz) | 36 模块纯 Java 前端 + JNI + OpenGL ES + AAudio |
+| **Android** | Gradle 8.7 + Android NDK (`arm64-v8a` / `armeabi-v7a` / `x86_64`) | `Y-Emulator-v1.3.2-android.apk` | 暂未在公共 CI 跑实体真机；本地真机验证环境为 vivo V2199A (ARM64, 60 Hz) | 36 模块纯 Java 前端 + JNI + OpenGL ES + AAudio |
 | **macOS** | CMake + Clang (C++20) | `ycore-cli`、可选 `ycore-sdl` | **未在公共 CI 实测**（源码与 CMake 保持标准 POSIX/C++20 兼容） | 欢迎 macOS 开发者反馈构建结果 |
 
 ---

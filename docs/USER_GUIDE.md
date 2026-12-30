@@ -10,7 +10,7 @@
 
 ### 1.1 启动与现代游戏库
 
-解压发行版压缩包（`Y-Emulator-v1.3.1-win64.zip`）后，直接双击 `hmds.exe` 即可进入现代 Win32 + GDI+ 桌面游戏库：
+解压发行版压缩包（`Y-Emulator-v1.3.2-win64.zip`）后，直接双击 `hmds.exe` 即可进入现代 Win32 + GDI+ 桌面游戏库：
 
 ![Windows 现代 GDI+ 游戏库](../assets/desktop-library.png)
 
@@ -48,7 +48,7 @@
 
 ## 二、Android 移动端上手指南
 
-安装官方发行包 **`Y-Emulator-v1.3.1-android.apk`**（支持 `arm64-v8a` / `armeabi-v7a` / `x86_64`）后打开应用：
+安装官方发行包 **`Y-Emulator-v1.3.2-android.apk`**（支持 `arm64-v8a` / `armeabi-v7a` / `x86_64`）后打开应用：
 
 | 横屏大厅 | 4× (1K) 实时高清运行 | NDS 专属工具与帧时监控 |
 | :---: | :---: | :---: |

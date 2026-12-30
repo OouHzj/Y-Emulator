@@ -2,8 +2,8 @@
 <!-- 包名 ou.zz.hsh、应用名 Y 是硬要求；图标为自绘（参考 ChatGPT 风格，非复制） -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="ou.zz.hsh"
-    android:versionCode="1911"
-    android:versionName="1.1911">
+    android:versionCode="1912"
+    android:versionName="1.3.2">
 
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
     <uses-feature android:glEsVersion="0x00020000" android:required="false" />

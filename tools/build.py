@@ -56,6 +56,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+
+def release_version():
+    """Share the display version and monotonic build number across Win64 and Android."""
+    header = (ROOT / "src" / "version.h").read_text(encoding="utf-8")
+    version = re.search(r'^#define\s+HMDS_VERSION\s+"(\d+\.\d+\.\d+)"', header, re.M)
+    number = re.search(r'^#define\s+HMDS_ROUND\s+([1-9]\d*)\b', header, re.M)
+    if not version or not number:
+        raise ValueError("Invalid HMDS_VERSION or HMDS_ROUND in src/version.h")
+    return version.group(1), int(number.group(1))
+
+
 # ---- 权威源文件清单（新增核心时只改这里；build.sh / build.ps1 已改为转调本脚本）----
 SOURCES = [
     "src/main.cpp",
@@ -331,7 +342,10 @@ def build_resource(gxx, obj_dir):
     # Pass the .rc basename only. The preprocessor invoked by windres cannot
     # reliably round-trip an absolute Windows path containing Chinese characters.
     # This step is cheap. Always rebuild to catch changed PNG and ICO files.
-    cmd = [wr, "--use-temp-file", "-i", rc.name, "-o", str(out), "-O", "coff"]
+    version, _ = release_version()
+    numeric_version = version.replace(".", ",") + ",0"
+    cmd = [wr, "--use-temp-file", "-DHMDS_FILE_VERSION=" + numeric_version,
+           "-i", rc.name, "-o", str(out), "-O", "coff"]
     try:
         pr = subprocess.run(cmd, cwd=rc.parent, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, encoding="utf-8", errors="replace")

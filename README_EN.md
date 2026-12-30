@@ -20,7 +20,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-10B981?style=for-the-badge" alt="License GPL-3.0" /></a>
-  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.3.1-0EA5E9?style=for-the-badge" alt="Release v1.3.1" /></a>
+  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.3.2-0EA5E9?style=for-the-badge" alt="Release v1.3.2" /></a>
   <a href="https://github.com/OouHzj/Y-Emulator/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/OouHzj/Y-Emulator/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
   <img src="https://img.shields.io/badge/Cores-18_%2B_J2ME-14B8A6?style=for-the-badge" alt="18 Cores + J2ME" />
   <img src="https://img.shields.io/badge/C%2B%2B20-Win64_%7C_Android_%7C_Linux-1F2937?style=for-the-badge" alt="Platforms" />
@@ -32,7 +32,7 @@
 
 > 🌱 **Ongoing Development**: This release is not the final version — **Y-Emulator** will continue to receive steady, unhurried updates over time.
 
-> 🛠️ **December 30, 2026 · Latest on `main`**　The current packaged release is **v1.3.1**.
+> 🛠️ **December 30, 2026 · [v1.3.2 release](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.3.2)**　Save protection, faster rewind and NDS HD rendering
 >
 > This update focuses on **saves, rewind, and NDS dual-screen rendering**. Rewind starts fresh when you switch games. SFC soft resets preserve cartridge SRAM, and NDS imports now retain the full contents of saves larger than 512 KiB, up to 8 MiB.
 >
@@ -149,8 +149,8 @@ We ran the [bundled NDS fixture](samples/nds-2d-layers.nds) on one Windows 11 ma
 ### Prebuilt Binaries
 
 Download from [**GitHub Releases**](https://github.com/OouHzj/Y-Emulator/releases) and verify with `SHA256SUMS.txt`:
-- **Windows x64**: **`Y-Emulator-v1.3.1-win64.zip`** (portable archive containing `hmds.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `TEST_REPORT.md`).
-- **Android**: **`Y-Emulator-v1.3.1-android.apk`** (`arm64-v8a` / `armeabi-v7a` / `x86_64`).
+- **Windows x64**: **`Y-Emulator-v1.3.2-win64.zip`** (portable archive containing `hmds.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `TEST_REPORT.md`).
+- **Android**: **`Y-Emulator-v1.3.2-android.apk`** (`arm64-v8a` / `armeabi-v7a` / `x86_64`).
 
 ### Build from Source
 

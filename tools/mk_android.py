@@ -18,8 +18,8 @@ Gradle、CMake），手写必然漂移。生成器保证每次产物一致，并
 用法：
   python tools/mk_android.py [输出根目录]
 """
+import importlib.util
 import os
-import re
 import struct
 import sys
 import zlib
@@ -276,25 +276,12 @@ def make_icon(size):
                 px[y][x] = (cr, cg, cb, hit * 255 // n2)
     return px
 
-def _round_from_ledger():
-    import io, os, re as _re
-    p = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                     "docs", "ROUNDS.md")
-    try:
-        text = io.open(p, encoding="utf-8").read()
-    except OSError:
-        return 1
-    # 只认台账的「结果」行，避免把正文里提到的轮次（如计划延伸到 R5000）算进来
-    nums = [int(m) for m in _re.findall(r"^- \u7ed3\u679c\uff1aR(\d+)", text, _re.M)]
-    return (max(nums) + 1) if nums else 1
-
-
-VERSION_CODE = _round_from_ledger()
-VERSION_NAME = "1.%d" % VERSION_CODE
-
-
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SRC_ROOT = os.path.join(_REPO_ROOT, "android_src")
+spec = importlib.util.spec_from_file_location("ybuild", os.path.join(_REPO_ROOT, "tools", "build.py"))
+ybuild = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(ybuild)
+VERSION_NAME, VERSION_CODE = ybuild.release_version()
 
 
 def _load_tpl(rel):
@@ -404,11 +391,6 @@ def main(argv):
                 pass
 
     # 从 tools/build.py 读取 src/core/ 单一事实来源 + 自动附加 android_src/jni/ 下额外 .cpp
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "ybuild", os.path.join(os.path.dirname(os.path.abspath(__file__)), "build.py"))
-    ybuild = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ybuild)
     core_srcs = [s for s in ybuild.SOURCES if s.startswith("src/core/")]
     srcblock = "\n".join("    ../../../../../" + s for s in core_srcs)
     extra_jni_cpp = [f for f in jni_files if f.endswith((".cpp", ".c")) and f != "ycore_jni.cpp"]

@@ -6,9 +6,13 @@
 
 ---
 
-## [未发布] — 2026-12-30（存档保护 · 倒带提速 · NDS HD 双屏合成优化）
+## [1.3.2] — 2026-12-30（存档保护 · 倒带提速 · NDS HD 双屏合成优化）
 
-> 🌱 本轮更新已合入 [`main` 分支](https://github.com/OouHzj/Y-Emulator/compare/84627b2...5d7c593)。现有 **v1.3.1** 安装包保持不变。
+> 🌱 [下载 Windows x64 绿色版与 Android 通用正式版](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.3.2) · [查看完整改动](https://github.com/OouHzj/Y-Emulator/compare/v1.3.1...v1.3.2)
+
+### 双端版本与升级
+- **Windows x64** 和 **Android** 统一显示 `1.3.2`。Windows 可在 `hmds.exe` 的文件属性中查看版本，也可运行 `hmds.exe --version`。
+- **Android** 沿用包名 `ou.zz.hsh` 与原正式版签名，`versionCode` 从 `1911` 升至 `1912`。此前 v1.3.1 的应用信息中显示的 `1.1911` 是旧版本编号，升级时请直接覆盖安装。
 
 ### 卡带存档与即时存档
 - **NDS 换卡不串档**。载入新游戏时重新初始化备份芯片，再读取该游戏的 `.sav`。修复大于 512 KiB 的存档经统一引擎导入时被截短的问题，最大支持 8 MiB。

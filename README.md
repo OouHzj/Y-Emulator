@@ -20,7 +20,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-10B981?style=for-the-badge" alt="License GPL-3.0" /></a>
-  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.3.1-0EA5E9?style=for-the-badge" alt="Release v1.3.1" /></a>
+  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.3.2-0EA5E9?style=for-the-badge" alt="Release v1.3.2" /></a>
   <a href="https://github.com/OouHzj/Y-Emulator/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/OouHzj/Y-Emulator/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
   <img src="https://img.shields.io/badge/Cores-18_%2B_J2ME-14B8A6?style=for-the-badge" alt="18 Cores + J2ME" />
   <img src="https://img.shields.io/badge/C%2B%2B20-Win64_%7C_Android_%7C_Linux-1F2937?style=for-the-badge" alt="Platforms" />
@@ -32,9 +32,9 @@
 
 > 🌱 **持续更新说明**：此版本不会是最终版，项目会保持缓慢、稳定的持续更新。
 
-> 🛠️ **2026.12.30 · `main` 开发版更新**　当前下载的正式版仍为 **v1.3.1**。
+> 🛠️ **2026.12.30 · [v1.3.2 正式版](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.3.2)**　存档保护 · 倒带提速 · NDS HD 双屏合成优化
 >
-> 这次主要打磨了**存档、倒带和 NDS 双屏高清显示**。换游戏后，倒带记录从新游戏开始。SFC 软复位保留电池存档，NDS 修复了大于 512 KiB 的存档导入不完整的问题，最高支持 8 MiB。
+> 换游戏后，倒带记录从新游戏开始。SFC 软复位保留电池存档，NDS 修复了大于 512 KiB 的存档导入不完整的问题，最高支持 8 MiB。
 >
 > 本机实测，NDS 单次倒带快照耗时从 `2.20 ms` 降至 `0.87 ms`。高清放大新旧版本对照共 **120 组**，输出像素逐字节一致。
 >
@@ -212,8 +212,8 @@ flowchart TB
 ### 方式一：下载预编译发行版（推荐玩家）
 
 前往 [**GitHub Releases**](https://github.com/OouHzj/Y-Emulator/releases) 下载对应平台文件（建议对照 `SHA256SUMS.txt` 校验）：
-- **Windows 64 位绿色版**：下载 **`Y-Emulator-v1.3.1-win64.zip`**（内含 `hmds.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `TEST_REPORT.md`），解压双击 `hmds.exe` 即可打开游戏库。
-- **Android 正式版 APK**：下载安装 **`Y-Emulator-v1.3.1-android.apk`**（含 `arm64-v8a` / `armeabi-v7a` / `x86_64` 原生库）。
+- **Windows 64 位绿色版**：下载 **`Y-Emulator-v1.3.2-win64.zip`**（内含 `hmds.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `TEST_REPORT.md`），解压双击 `hmds.exe` 即可打开游戏库。
+- **Android 正式版 APK**：下载安装 **`Y-Emulator-v1.3.2-android.apk`**（含 `arm64-v8a` / `armeabi-v7a` / `x86_64` 原生库）。
 
 ### 方式二：从源码编译（开发者）
 

@@ -8,8 +8,8 @@ android {
         applicationId "ou.zz.hsh"
         minSdk 21
         targetSdk 34
-        versionCode 1911
-        versionName "1.1911"
+        versionCode 1912
+        versionName "1.3.2"
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
         }

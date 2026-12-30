@@ -36,20 +36,19 @@ KEYDIR = os.path.join(ENV, "keystore")
 KEYSTORE = os.path.join(KEYDIR, "y-release.jks")
 KEYPASS_FILE = os.path.join(KEYDIR, "password.txt")
 KEY_ALIAS = "ou.zz.hsh"
-def version_from_ledger():
-    """与 mk_android.py 同一规则：台账「结果」行最大轮次 + 1。"""
-    import re as _re
-    p = os.path.join(REPO, "docs", "ROUNDS.md")
-    try:
-        text = io.open(p, encoding="utf-8").read()
-    except OSError:
-        return 1
-    nums = [int(m) for m in _re.findall(r"^- \u7ed3\u679c\uff1aR(\d+)", text, _re.M)]
-    return (max(nums) + 1) if nums else 1
+
+
+def load_generator():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "mk_android", os.path.join(REPO, "tools", "mk_android.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def release_apk_path():
-    return os.path.join(REPO, "dist", "Y-1.%d-arm64-release.apk" % version_from_ledger())
+    return os.path.join(REPO, "dist", "Y-Emulator-v%s-android.apk" % load_generator().VERSION_NAME)
 
 # 与 APK 内容相关的源码前缀（任一改动都应触发重编）
 # R1211h: 精确白名单 —— 只列**手写的输入**。
@@ -59,6 +58,8 @@ def release_apk_path():
 # 它们的时间戳永远晚于 APK，所以真实输入只有：核心源 + 公共头 + 生成器。
 WATCH_FILES = [
     "src/common.h",
+    "src/version.h",
+    "tools/build.py",
     "tools/mk_android.py",
 ]
 WATCH_DIRS = ["src/core", "android_src"]
@@ -168,11 +169,7 @@ def check():
 def sync():
     """重新生成工程并镜像到 ASCII 路径（原路径含中文，NDK/Gradle 不稳）。"""
     # R1211b: 进程内调用 —— 本机 sys.executable 是受控 python-core，不能派生子进程
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "mk_android", os.path.join(REPO, "tools", "mk_android.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    mod = load_generator()
     cwd = os.getcwd()
     try:
         os.chdir(REPO)

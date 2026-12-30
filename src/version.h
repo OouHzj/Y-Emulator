@@ -9,10 +9,10 @@
 //     · 主：架构级改动（换渲染管线、换存档格式）
 //     · 次：一轮功能批次（每 10~20 轮 +1）
 //     · 修订：修 bug / 小改动
-//   HMDS_ROUND 记录"当前报告期号"，方便把用户反馈对到具体轮次。
+//   HMDS_ROUND 同时用作 Android versionCode，每次正式发包时递增。
 // ============================================================================
 #pragma once
 
-#define HMDS_VERSION      "1.3.1"
-#define HMDS_ROUND        1911
+#define HMDS_VERSION      "1.3.2"
+#define HMDS_ROUND        1912
 #define HMDS_CHANNEL      "开源版"

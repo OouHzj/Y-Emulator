@@ -15,7 +15,7 @@
      `REQUEST_INSTALL_PACKAGES`、`SYSTEM_ALERT_WINDOW`、`READ_SMS`、`READ_PHONE_STATE`、
      `READ_CONTACTS`、`CALL_PHONE`、`RECORD_AUDIO`、`CAMERA`、`GET_ACCOUNTS`、
      `QUERY_ALL_PACKAGES`、`BIND_ACCESSIBILITY_SERVICE`；
-  5. `versionCode` 不得还是 1（单调递增，由台账驱动）；
+  5. `versionCode` 不得还是 1，正式版使用 src/version.h 中的 HMDS_ROUND；
   6. `zipalign -c -v 4` 通过。
 """
 import io
@@ -80,7 +80,7 @@ def find_release_apk():
     if not os.path.isdir(APK_DIR):
         return ""
     cand = [f for f in os.listdir(APK_DIR)
-            if f.endswith("-release.apk") and f.startswith("Y-")]
+            if f.endswith(("-release.apk", "-android.apk")) and f.startswith("Y-")]
     if not cand:
         return ""
     cand.sort(key=lambda f: os.path.getmtime(os.path.join(APK_DIR, f)))
@@ -138,7 +138,7 @@ def scan(apk=None):
     facts["permissions"] = [p[0] for p in perms]
 
     if ver_code <= 1:
-        problems.append(u"versionCode 还是 %d（应由台账驱动，单调递增）" % ver_code)
+        problems.append(u"versionCode 还是 %d（请核对 src/version.h 中的 HMDS_ROUND）" % ver_code)
 
     for name, ln in perms:
         if name in FORBIDDEN:
