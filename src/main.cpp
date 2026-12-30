@@ -1,6 +1,7 @@
 extern unsigned g_mdIrqAcks;   // R756: CPU IRQ ack count
 // main.cpp - 模拟器入口（控制台测试模式 + Win32 窗口模式）
 #include "common.h"
+#include <utility>
 #include "version.h"
 #include "exams/exams_decls.h"
 #include "cli/cli_decls.h"
@@ -681,7 +682,6 @@ static PadMap        g_padMap;               // ★ 第 140 轮：手柄映射�
 static int           g_themeSel = 0;            // ★ 第 142 轮：主题编辑器选中行
 static ThemeRow      g_themeRows[TF_COUNT + 3];
 static std::string   g_themeHint;
-static int         g_rewindTick = 0;           // 采样节拍（每 Stride 帧存一份）
 static int         g_stepReq = 0;           // 待步进的帧数
 static bool        KeyAct(KeyAction a)      // 统一入口：查表 + 查启用 + 查按键沿
 {
@@ -2066,6 +2066,7 @@ static bool DoLoadStateFromSlot()
                     "先用 hmds.exe <rom> --state-check <存档> 验证兼容性", false);
         return false;
     }
+    g_rewind.Clear();
     LOGI("存档: 即时读档 ← %s（槽 %d，%zu 字节）", sp.c_str(), g_stateSlot, st.size());
     return true;
 }
@@ -3088,6 +3089,7 @@ bool StartGame(const std::string& path)
     }
     std::string err;
     if (!c->LoadROM(path, err)) { LOGW("主界面: 载入失败 %s（%s）", path.c_str(), err.c_str()); return false; }
+    g_rewind.Clear();
     c->Reset();
     if (c == CoreById("nds")) {
         g_nds.savePath = path.substr(0, path.find_last_of('.')) + ".sav";
@@ -3685,6 +3687,7 @@ static void ReplaySeek(long long delta)
     const long long total = (long long)g_play.Inputs().size();
     const long long np = ReplaySeekTarget((long long)g_playPos, delta, total);   // ★ 第 424 轮
     if (g_play.State().empty() || !g_core->LoadState(g_play.State())) { LOGW("回放: 跳转失败（读档失败）"); return; }
+    g_rewind.Clear();
     InputState in;
     for (long long i = 0; i < np; i++) {
         const ReplayInput& ri = g_play.Inputs()[(size_t)i];
@@ -8149,10 +8152,9 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
                         }
                     }
                     // ★ 第 137 轮：倒带采样（每 Stride 帧一份；默认关闭，开启时才付内存代价）
-                    if (g_rewind.Enabled() && ++g_rewindTick >= g_rewind.Stride()) {
-                        g_rewindTick = 0;
+                    if (g_rewind.AdvanceFrame()) {
                         std::vector<u8> snap;
-                        if (g_core->SaveState(snap) && !snap.empty()) g_rewind.Push(snap);
+                        if (g_core->SaveState(snap)) g_rewind.Push(std::move(snap));
                     }
                 }
                 QueryPerformanceCounter(&f1);

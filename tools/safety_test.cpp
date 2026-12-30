@@ -9,6 +9,7 @@
 #include "core/dos.h"
 #include "core/engine.h"
 #include "core/nds.h"
+#include "core/rewind.h"
 #include "core/rms.h"
 #include "core/zipfile.h"
 
@@ -264,7 +265,50 @@ int main()
         Check("missing battery can be created and unchanged data is skipped",
               !yeng::LoadBatteryFile(fresh) && yeng::FlushBatteryFile(fresh, false) &&
               !yeng::FlushBatteryFile(fresh, false) && yandroid::ReadBinaryFile(fresh, readback) && readback == first);
+
+        yeng::RewindConfigure(true, 3, 16 << 20, 2);
+        yeng::RunFramesPresent(5);
+        Check("rewind samples individual emulated frames", yeng::RewindCount() == 2);
+        const auto current = g_nds.frameCount;
+        Check("rewind restores latest sampled frame", yeng::RewindPop() && g_nds.frameCount + 1 == current);
+        yeng::RunFrames(1);
+        Check("rewind restarts sampling interval", yeng::RewindCount() == 1);
+        Check("refused load preserves rewind history", !yeng::LoadState("invalid") && yeng::RewindCount() == 1);
+        Check("successful state load discards old timeline",
+              yeng::SaveState(state) && yeng::LoadState(state) && !yeng::RewindAvailable());
+        yeng::RunFrames(3);
+        yeng::Reset();
+        Check("reset clears history but keeps rewind enabled", yeng::RewindEnabled() && !yeng::RewindAvailable());
+        yeng::RunFrames(3);
+        Check("switching games clears snapshots", yeng::RewindCount() == 1 &&
+              yeng::Load("nds", (samples / "nds-2d.nds").string(), err) == 0 && !yeng::RewindPop());
+        yeng::RunFrames(1);
+        Check("new session gets a full sampling interval", !yeng::RewindAvailable());
+        yeng::RunFrames(1);
         yeng::Unload();
+        Check("unload releases rewind history", !yeng::RewindAvailable());
+        yeng::RewindConfigure(false, 1, 4096, 1);
+    }
+    {
+        RewindBuffer a, b;
+        a.Configure(true, 2, 4096, 1);
+        b.Configure(true, 2, 4096, 1);
+        std::vector<uint8_t> snap(2048, 0x12);
+        const auto* original = snap.data();
+        a.Push(std::move(snap));
+        b.Push(std::vector<uint8_t>(16, 0x34));
+        const auto* one = a.Pop();
+        Check("owned snapshot transfers without copying", one && one->data() == original);
+        const auto* two = b.Pop();
+        Check("pop buffers are independent", one && two && !one->empty() && !two->empty() &&
+              one->front() == 0x12 && two->front() == 0x34);
+        a.Push(std::vector<uint8_t>(2048, 1));
+        a.Push(std::vector<uint8_t>(2048, 2));
+        a.Push(std::vector<uint8_t>(3072, 3));
+        Check("count and byte limits evict oldest first", a.Count() == 1 && a.Bytes() == 3072 &&
+              a.DroppedByCount() == 1 && a.DroppedByBytes() == 1);
+        Check("oversized snapshot preserves history",
+              !a.Push(std::vector<uint8_t>(4097, 4)) && a.Count() == 1 && a.Bytes() == 3072);
     }
 
     // 3. Corrupt ZIP / truncated ZIP / path-traversal ZIP containment

@@ -16,6 +16,7 @@
 extern Psx g_psx;
 extern SS  g_ss;
 
+#include <utility>
 #include <vector>
 
 namespace {
@@ -46,6 +47,7 @@ static void RewindTick();   // R1261: 前向声明（定义在文件靠后处）
 namespace {
 
 IEmulatorCore* g_core = nullptr;
+RewindBuffer g_rewind;
 uint64_t g_lastBattHash = 0;
 std::string g_battBaselinePath;
 uint32_t g_keys1 = 0, g_keys2 = 0;
@@ -157,6 +159,7 @@ int Load(const std::string& coreId, const std::string& romPath, std::string& err
 void Unload()
 {
     g_core = nullptr;
+    g_rewind.Clear();
     NdsResetInterpState();
     GbaResetInterpState();
     g_lastBattHash = 0;
@@ -174,6 +177,7 @@ void Unload()
 bool Loaded() { return g_core != nullptr; }
 void Reset()
 {
+    g_rewind.Clear();
     NdsResetInterpState();
     GbaResetInterpState();
     if (g_core) g_core->Reset();
@@ -375,7 +379,9 @@ bool LoadState(const std::string& in)
 {
     if (!g_core) return false;
     std::vector<u8> buf(in.begin(), in.end());
-    return g_core->LoadState(buf);
+    if (!g_core->LoadState(buf)) return false;
+    g_rewind.Clear();
+    return true;
 }
 
 bool HasBattery()
@@ -448,16 +454,10 @@ void SetCheatEnabled(int idx, bool on)
     g_core->SetCheatEnabled(idx, on);
 }
 
-// R1258: 自由文本码 —— 复用桌面端的解析与 `CheatEngine::RunCodes`，
-//   保证**手机与桌面用同一套语义**（否则两端会各有一个"我记得是这样"）。
 // R1261: 倒带 —— 与桌面共用 `RewindBuffer`（纯容器，R137）
-static RewindBuffer g_rewind;
-static int        g_rewindTick = 0;
-
 void RewindConfigure(bool enabled, int maxSnapshots, int maxBytes, int stride)
 {
-    g_rewind.Configure(enabled, maxSnapshots, (size_t)maxBytes, stride);
-    g_rewindTick = 0;
+    g_rewind.Configure(enabled, maxSnapshots, maxBytes > 0 ? (size_t)maxBytes : 0, stride);
 }
 
 bool RewindEnabled() { return g_rewind.Enabled(); }
@@ -475,13 +475,9 @@ bool RewindPop()
 // 每帧调用：到点就存一份（存失败不致命，只是这次没得倒）
 static void RewindTick()
 {
-    if (!g_rewind.Enabled() || !g_core) return;
-    const int stride = g_rewind.Stride();
-    if (stride <= 0) return;
-    if (++g_rewindTick < stride) return;
-    g_rewindTick = 0;
+    if (!g_core || !g_rewind.AdvanceFrame()) return;
     std::vector<uint8_t> snap;
-    if (g_core->SaveState(snap)) g_rewind.Push(snap);
+    if (g_core->SaveState(snap)) g_rewind.Push(std::move(snap));
 }
 
 // R1271: 安装包自检（与 --core-contract 同一套契约判据，但不依赖 ROM）

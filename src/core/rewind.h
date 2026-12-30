@@ -16,6 +16,7 @@
 //     倒带一次就回退 N 帧 —— 这是"内存换精度"的显式取舍，写在这里而不是藏在调用点。
 // ============================================================================
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <vector>
@@ -32,11 +33,17 @@ public:
     void Clear();
 
     // ---- 存取 ----
-    bool Push(const std::vector<uint8_t>& snap);       // 满了自动淘汰最旧；超字节预算也淘汰
+    // 每个模拟帧调用一次，返回 true 时才需要生成快照。
+    bool AdvanceFrame() {
+        if (!mEnabled || ++mTick < mStride) return false;
+        mTick = 0;
+        return true;
+    }
+    bool Push(std::vector<uint8_t> snap);
     bool CanRewind() const { return !mRing.empty(); }
     int  Count() const { return (int)mRing.size(); }
     size_t Bytes() const { return mBytes; }
-    // 取出**最近一份**（消费掉，便于"连续倒带"）；空则返回 nullptr
+    // 消费最近一份，空则返回 nullptr。返回值在本实例下次 Push/Pop/Clear 前有效。
     const std::vector<uint8_t>* Pop();
 
     // ---- 诊断（日志/考卷用）----
@@ -45,10 +52,12 @@ public:
 
 private:
     std::deque<std::vector<uint8_t>> mRing;
+    std::vector<uint8_t> mPopped;
     size_t mBytes = 0;
     bool   mEnabled = false;
     int    mMaxSnapshots = 16;
     size_t mMaxBytes = 128u * 1024 * 1024;   // 128 MB
     int    mStride = 30;                     // 每 30 帧存一份
+    int    mTick = 0;
     int    mDropCount = 0, mDropBytes = 0;
 };

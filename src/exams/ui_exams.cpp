@@ -1197,7 +1197,7 @@ int RunRewindExam()
     {
         std::string err;
         IEmulatorCore* nds = CoreById("nds");
-        if (nds && nds->LoadROM("rom/牧场物语精灵驿站.nds", err)) {
+        if (nds && nds->LoadROM("samples/nds-2d-layers.nds", err)) {
             nds->Reset();
             auto hashScreens = [&]() -> u64 {
                 u64 h = 1469598103934665603ULL;
@@ -1229,7 +1229,7 @@ int RunRewindExam()
                 chk("R32 环已消费完", rb.Count(), 0);
             }
         } else {
-            fail++; LOGE("  FAIL R26 找不到 rom/ 里的 NDS 卡带（跳过端到端倒带）");
+            fail++; LOGE("  FAIL R26 无法载入 NDS 测试卡带：%s", err.c_str());
         }
     }
     LOGI("倒带考卷结论: PASS %d / FAIL %d", pass, fail);
