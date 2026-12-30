@@ -146,7 +146,7 @@ public:
     u32   savWrites = 0;
     size_t BackupCap() const;             // 类型 ⇒ 容量（亦 = .sav 文件尺寸）
     const char* BackupName() const;       // 诊断用
-    bool  SaveLoadFile(const std::string& path);      // 文件尺寸即容量（≠BackupCap 时取小者并告警）
+    bool  SaveLoadFile(const std::string& path);      // 最多读取 BackupCap() 字节，写回保留超出的部分
     bool  SaveFlushFile(const std::string& path, bool force = false);
     struct GbaCheatMem* cheatMem = nullptr;      // CheatEngine 的内存适配器（new/delete 在 gba.cpp）
     u32 lastSwi = 0xFFFFFFFF;                    // 最近一次 SWI 号（自检/诊断用）

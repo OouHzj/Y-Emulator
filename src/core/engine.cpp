@@ -392,7 +392,7 @@ bool FlushBatteryFile(const std::string& savPath, bool force)
     if (!force && hasBaseline && h == g_lastBattHash) {
         return false;
     }
-    if (!yandroid::AtomicWriteFile(savPath, cur.data(), cur.size())) {
+    if (!yandroid::WriteFixedBatteryFile(savPath, cur.data(), cur.size())) {
         return false;
     }
     g_lastBattHash = h;

@@ -735,7 +735,7 @@ struct WscCore : IEmulatorCore {
 struct SfcCore : IEmulatorCore {
     const char* CoreName() const override { return "sfc"; }
     bool LoadROM(const std::string& p, std::string& e) override { return g_sfc.LoadROM(p, e); }
-    void Reset() override { g_sfc.Reset(); }
+    void Reset() override { g_sfc.Reset(/*preserveSram=*/true); }
     void RunFrame() override { g_sfc.RunFrame(); }
     // ★ 第 400 轮：Mode 5/6 时输出 512 宽（hi-res 第一步：宽度与缓冲；子像素在 R401）
         // R1256: 通用内存访问（金手指自由文本码）

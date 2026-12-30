@@ -204,6 +204,8 @@ bool IsAllSameByte(const uint8_t* data, size_t size);
 bool IsMissingFile(const std::string& path);
 bool AtomicWriteFile(const std::string& path, const uint8_t* data, size_t size);
 bool ReadBinaryFile(const std::string& path, std::vector<uint8_t>& out, size_t maxBytes = 8u * 1024u * 1024u);
+// Fixed-size cartridge RAM. Never truncate a larger existing backup to the mapped size.
+bool WriteFixedBatteryFile(const std::string& path, const uint8_t* data, size_t size);
 
 // 9) R1813/R1851: SAF/文档选择器导入文件名安全规范化 + 装载失败友好诊断（含 3DS/Switch/7z 精准识别）
 struct LoadDiagnosis {

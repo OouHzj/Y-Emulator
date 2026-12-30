@@ -6,6 +6,7 @@
 // ============================================================================
 #include "sfc.h"
 #include "android_bridge.h"
+#include <algorithm>
 
 // ======================== 65816 操作码表 ========================
 namespace {
@@ -189,10 +190,11 @@ bool SFC::LoadROM(const std::string& path, std::string& err)
         if (sramSize > (int)sizeof(sram)) sramSize = sizeof(sram);
     } else {
         title = "SFC";
+        sramSize = 0x2000;
     }
 
     // ★ 第 117 轮：ROM 加载后自动尝试同名 .sav（真游戏靠它续档）
-    romPath = path;
+    memset(sram, 0, sizeof(sram));
     {
         const std::string sav = DefaultSavPath(path);
         if (LoadSRAM(sav)) LOGI("SFC: 已载入存档 %s（%d 字节）", sav.c_str(), sramSize);
@@ -318,24 +320,21 @@ std::string SFC::DefaultSavPath(const std::string& romPath)
 bool SFC::SaveSRAM(const std::string& path)
 {
     const size_t want = (size_t)(sramSize > 0 ? sramSize : 0x2000);
-    return want <= sizeof(sram) && yandroid::AtomicWriteFile(path, sram, want);
+    return want <= sizeof(sram) && yandroid::WriteFixedBatteryFile(path, sram, want);
 }
 
 bool SFC::LoadSRAM(const std::string& path)
 {
-    FILE* f = FileOpenUTF8(path.c_str(), "rb");
-    if (!f) return false;
-    const size_t got = fread(sram, 1, sizeof(sram), f);
-    fclose(f);
-    // 容量以**卡带头**为准：文件更小就只覆盖那么多，更大就截断（不因文件而改 sramSize）
-    if (got > (size_t)sramSize) { /* 多余部分读出后忽略 */ }
-    return got > 0;
+    std::vector<u8> data;
+    if (!yandroid::ReadBinaryFile(path, data)) return false;
+    memcpy(sram, data.data(), std::min(data.size(), sizeof(sram)));
+    return true;
 }
 
-void SFC::Reset()
+void SFC::Reset(bool preserveSram)
 {
     memset(wram, 0, sizeof(wram));
-    memset(sram, 0, sizeof(sram));
+    if (!preserveSram) memset(sram, 0, sizeof(sram));
     c = x = y = 0; sp = 0x01FF; d = 0; pc = 0;
     pbr = dbr = 0; p = 0x34; e = true;
     stopped = waiting = false;

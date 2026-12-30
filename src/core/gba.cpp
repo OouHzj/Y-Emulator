@@ -2,6 +2,8 @@
 // gba.cpp —— GBA 核心实现（规格与出处见 gba.h 头注）
 // ============================================================================
 #include "gba.h"
+#include "android_bridge.h"
+#include <algorithm>
 #include <chrono>   // R1263: 分项计时
 #include "common.h"
 #include <cmath>
@@ -1545,29 +1547,14 @@ void GBA::EepromWrite16(u16 v)
     }
 }
 
-static FILE* GbaFopenUTF8(const char* path, const char* mode)
-{
-    return FileOpenUTF8(path, mode);   // ★ 第 99 轮：跨平台统一入口
-}
-
 bool GBA::SaveLoadFile(const std::string& path)
 {
-    FILE* f = GbaFopenUTF8(path.c_str(), "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz <= 0) { fclose(f); LOGW("GBA 存档: %s 是空文件 ⇒ 按空白处理", path.c_str()); return false; }
-    size_t cap = BackupCap();
-    size_t n = (size_t)sz;
-    if (n > cap) {
-        LOGW("GBA 存档: 文件 %zu 字节 > %s 容量 %zu ⇒ 只取前 %zu（类型与文件不匹配？）",
-             n, BackupName(), cap, cap);
-        n = cap;
-    }
-    size_t got = fread(backupMem, 1, n, f);
-    fclose(f);
-    if (got != n) { LOGW("GBA 存档: 只读到 %zu/%zu 字节", got, n); return false; }
+    std::vector<u8> bytes;
+    if (!yandroid::ReadBinaryFile(path, bytes)) return false;
+    const size_t cap = BackupCap();
+    const size_t got = std::min(bytes.size(), cap);
+    memcpy(backupMem, bytes.data(), got);
+    savDirty = false;
     LOGI("GBA 存档: 已载入 %s（%zu/%zu 字节，%s）", path.c_str(), got, cap, BackupName());
     return true;
 }
@@ -1576,14 +1563,13 @@ bool GBA::SaveFlushFile(const std::string& path, bool force)
 {
     if (!savEnabled) { LOGW("GBA 存档: --gba-sav-none ⇒ 不落盘"); return false; }
     if (!savDirty && !force) return true;                      // 没写过就不必动文件
-    FILE* f = GbaFopenUTF8(path.c_str(), "wb");
-    if (!f) { LOGE("GBA 存档: 打不开写入路径 %s", path.c_str()); return false; }
-    size_t cap = BackupCap();
-    size_t put = fwrite(backupMem, 1, cap, f);                 // ★ 文件尺寸 = 该类型容量
-    fclose(f);
-    if (put != cap) { LOGE("GBA 存档: 只写出 %zu/%zu 字节", put, cap); return false; }
+    const size_t cap = BackupCap();
+    if (!yandroid::WriteFixedBatteryFile(path, backupMem, cap)) {
+        LOGE("GBA 存档: 无法保存 %s", path.c_str());
+        return false;
+    }
     savDirty = false;
-    LOGI("GBA 存档: 已落盘 %s（%zu 字节，%s）", path.c_str(), put, BackupName());
+    LOGI("GBA 存档: 已落盘 %s（%zu 字节，%s）", path.c_str(), cap, BackupName());
     return true;
 }
 

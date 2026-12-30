@@ -88,7 +88,11 @@ public:
     u32   savWrites = 0;
     bool  SaveLoadFile(const std::string& path);
     bool  SaveFlushFile(const std::string& path, bool force = false);
-    size_t RamBytes() const { return (size_t)ramBanks * 0x2000; }
+    size_t RamBytes() const {
+        // The header can declare more banks than the core currently maps.
+        if (ramBanks <= 0) return 0;
+        return (size_t)ramBanks > sizeof(eram) / 0x2000 ? sizeof(eram) : (size_t)ramBanks * 0x2000;
+    }
     // ★ 第 130 轮：逐核即时存档（实现见 state_simple.cpp；ROM 不入档，只校验尺寸）
     bool  SerializeState(std::vector<u8>& buf, bool saving);
     std::string romPath, title;

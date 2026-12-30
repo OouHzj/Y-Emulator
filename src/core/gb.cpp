@@ -3,6 +3,8 @@
 // 规格出处：tools/ref/pandocs.txt（Pan Docs 全文）+ tools/ref/pastraiser.txt（全 opcode 表）
 // ============================================================================
 #include "gb.h"
+#include "android_bridge.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #ifdef _WIN32
@@ -298,9 +300,9 @@ void GB::Wr(u16 a, u8 v)
     if (a < 0xA000) { vram[(u32)vramHi * 0x2000u + (a - 0x8000)] = v; return; }
     if (a < 0xC000) {
         if (!ramEnable) return;
-        if (mbc == 2) { eram[(a - 0xA000) & 0x1FF] = (u8)(v & 0x0F); return; }
         if (mbc == 3 && ramBank >= 8) return;               // RTC 寄存器写（真实可写；本核心由 T 推导 ⇒ 忽略）
-        eram[((u32)(ramBank & 3) * 0x2000 + (a - 0xA000)) % sizeof(eram)] = v;
+        if (mbc == 2) eram[(a - 0xA000) & 0x1FF] = (u8)(v & 0x0F);
+        else eram[((u32)(ramBank & 3) * 0x2000 + (a - 0xA000)) % sizeof(eram)] = v;
         savDirty = true; savWrites++;                 // ★ 第 86 轮：ERAM 有写 ⇒ 落盘
         return;
     }
@@ -319,28 +321,17 @@ void GB::Wr(u16 a, u8 v)
 }
 
 // ============================================================================
-// ERAM 存档（第 86 轮）：.sav 双向，文件尺寸 = ramBanks×8K；★ 第 99 轮改用 common.h 的
-// FileOpenUTF8（跨平台统一入口，Windows 下仍转宽字符支持中文路径）
+// ERAM 存档：只读写当前核心可映射的范围，保留现有文件中超出的部分。
 // ============================================================================
-static FILE* GbFopenUTF8(const char* path, const char* mode)
-{
-    return FileOpenUTF8(path, mode);
-}
-
 bool GB::SaveLoadFile(const std::string& path)
 {
-    if (!ramBanks) { LOGI("GB 存档: 卡带无 RAM ⇒ 跳过"); return false; }
-    FILE* f = GbFopenUTF8(path.c_str(), "rb");
-    if (!f) return false;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    size_t cap = RamBytes();
-    size_t n = sz > 0 && (size_t)sz <= cap ? (size_t)sz : cap;
-    if ((size_t)sz > cap) LOGW("GB 存档: 文件 %ld 字节 > 容量 %zu ⇒ 只取前 %zu", sz, cap, cap);
-    size_t got = fread(eram, 1, n, f);
-    fclose(f);
-    if (got != n) { LOGW("GB 存档: 只读到 %zu/%zu", got, n); return false; }
+    if (ramBanks <= 0) { LOGI("GB 存档: 卡带无 RAM ⇒ 跳过"); return false; }
+    std::vector<u8> bytes;
+    if (!yandroid::ReadBinaryFile(path, bytes)) return false;
+    const size_t cap = RamBytes();
+    const size_t got = std::min(bytes.size(), cap);
+    memcpy(eram, bytes.data(), got);
+    savDirty = false;
     LOGI("GB 存档: 已载入 %s（%zu/%zu 字节）", path.c_str(), got, cap);
     return true;
 }
@@ -350,12 +341,11 @@ bool GB::SaveFlushFile(const std::string& path, bool force)
     if (!savEnabled) return false;
     if (!ramBanks) return true;
     if (!savDirty && !force) return true;
-    FILE* f = GbFopenUTF8(path.c_str(), "wb");
-    if (!f) { LOGE("GB 存档: 打不开 %s", path.c_str()); return false; }
-    size_t cap = RamBytes();
-    size_t put = fwrite(eram, 1, cap, f);
-    fclose(f);
-    if (put != cap) { LOGE("GB 存档: 只写出 %zu/%zu", put, cap); return false; }
+    const size_t cap = RamBytes();
+    if (!yandroid::WriteFixedBatteryFile(path, eram, cap)) {
+        LOGE("GB 存档: 无法保存 %s", path.c_str());
+        return false;
+    }
     savDirty = false;
     LOGI("GB 存档: 已落盘 %s（%zu 字节）", path.c_str(), cap);
     return true;

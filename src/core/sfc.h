@@ -167,7 +167,7 @@ public:
     // ★ 第 118 轮：即时存档（把可变的运行期状态整体序列化；ROM 视为不可变，不入档）
     bool SerializeState(std::vector<u8>& buf, bool saving);
     u64  FrameHash() const;          // 帧缓冲哈希（考卷判定"同状态同画面"）
-    void Reset();
+    void Reset(bool preserveSram = false);
     void RunFrame();                 // 逐行推进 + 渲染
     void Step(int cycles);           // CPU 推进（考卷/单步用）
     void ExecOne();                  // 单条 65816 指令

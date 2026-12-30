@@ -1281,6 +1281,25 @@ bool ReadBinaryFile(const std::string& path, std::vector<uint8_t>& out, size_t m
     return true;
 }
 
+bool WriteFixedBatteryFile(const std::string& path, const uint8_t* data, size_t size)
+{
+    if (path.empty() || !data || !size) return false;
+    std::error_code ec;
+    const std::u8string name(reinterpret_cast<const char8_t*>(path.data()), path.size());
+    const auto previousSize = std::filesystem::file_size(std::filesystem::path(name), ec);
+    if (ec) {
+        if (ec != std::errc::no_such_file_or_directory || !IsMissingFile(path)) return false;
+    } else if (previousSize == 0) {
+        return false;  // Existing but invalid. Don't replace it with a blank cartridge.
+    } else if (previousSize > size) {
+        std::vector<uint8_t> previous;
+        if (!ReadBinaryFile(path, previous) || previous.size() != previousSize) return false;
+        std::memcpy(previous.data(), data, size);
+        return AtomicWriteFile(path, previous.data(), previous.size());
+    }
+    return AtomicWriteFile(path, data, size);
+}
+
 std::string SanitizeImportRomName(const std::string& rawName, const std::string& fallbackExt)
 {
     std::string s = rawName;
