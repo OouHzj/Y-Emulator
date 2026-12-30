@@ -109,33 +109,34 @@ int RunCoreAudio(const char* id, const char* rom, int frames)
 
     const int rate = c->SampleRate();
 
-    long pairs = 0, nz = 0, clipped = 0;
+    long long pairs = 0, nz = 0, clipped = 0;
     int peak = 0;
     unsigned long long h = 1469598103934665603ULL;
-    std::vector<short> buf(4096 * 2);
+    // PSX、CPS2、NeoGeo 按需混音，每次都会填满请求，不能等到返回 0。
+    // 三者均为 44100 Hz，按模拟器 60 Hz 的帧节奏取样。环形缓冲核仍取实际产量。
+    const char* name = c->CoreName();
+    const bool onDemand = !std::strcmp(name, "psx") || !std::strcmp(name, "cps2") ||
+                          !std::strcmp(name, "neogeo");
+    const int maxPairs = onDemand ? rate / 60 : 4096;
+    std::vector<short> buf((size_t)maxPairs * 2);
 
     for (int f = 0; f < frames; f++) {
         c->RunFrame();
-        // 每帧把核产生的样本全部取走（不取会积压，下一帧就测不准）
-        for (;;) {
-            const int got = c->PopAudio(buf.data(), 4096);
-            if (got <= 0) break;
-            pairs += got;
-            for (int i = 0; i < got * 2; i++) {
-                const short v = buf[(size_t)i];
-                if (v != 0) nz++;
-                // R1244b: 不能写 `-(int)v` —— v=-32768 时结果为 32768，
-                // 会把合法的 clamp 下界误判成"削顶"。这里用 long long 保证不溢出。
-                const long long a = (v < 0) ? -(long long)v : (long long)v;
-                if (a > peak) peak = (int)a;
-                if (v == 32767 || v == -32768) clipped++;   // 真正的贴顶
-                h ^= (unsigned long long)(unsigned short)v;
-                h *= 1099511628211ULL;
-            }
+        const int got = c->PopAudio(buf.data(), maxPairs);
+        if (got <= 0) continue;
+        pairs += got;
+        for (int i = 0; i < got * 2; i++) {
+            const int v = buf[(size_t)i];
+            if (v != 0) nz++;
+            const int a = std::abs(v);
+            if (a > peak) peak = a;
+            if (v == 32767 || v == -32768) clipped++;
+            h ^= (unsigned long long)(unsigned short)v;
+            h *= 1099511628211ULL;
         }
     }
 
-    std::printf("core-audio %s: rom=%s frames=%d rate=%d pairs=%ld nz=%ld peak=%d digest=%016llX\n",
+    std::printf("core-audio %s: rom=%s frames=%d rate=%d pairs=%lld nz=%lld peak=%d digest=%016llX\n",
                 id, rom, frames, rate, pairs, nz, peak, h);
 
     if (pairs <= 0) {
@@ -146,17 +147,17 @@ int RunCoreAudio(const char* id, const char* rom, int frames)
     if (nz <= 0) {
         // 退出码 4 = **全静音**。取数链路是通的（pairs > 0），
         // 但这一份样例没有驱动声音 —— 不能据此判"实现坏了"。
-        std::printf("  SILENT：取到 %ld 个样本但全为 0（该样例未驱动声音）\n", pairs);
+        std::printf("  SILENT：取到 %lld 个样本但全为 0（该样例未驱动声音）\n", pairs);
         return 4;
     }
     // 判据③：贴顶占比 **> 20%** 才算增益失控。
     //   **为什么不是 1%**：GBA 的 DMA 声音是 int8 样本 ×256，
     //   127×256 = 32512 已经接近满幅 —— 这是**真实硬件规格**，贴顶属预期。
     //   持续两成以上才说明增益结构错了（正常波形有大量过零点与低幅段）。
-    const long total = pairs * 2;
+    const long long total = pairs * 2;
     const double clipRatio = total > 0 ? (double)clipped / (double)total : 0.0;
     if (clipRatio > 0.20) {
-        std::printf("  判据③失败：贴顶样本 %ld/%ld（%.1f%% > 20%%）—— 混音增益失控\n",
+        std::printf("  判据③失败：贴顶样本 %lld/%lld（%.1f%% > 20%%）—— 混音增益失控\n",
                     clipped, total, clipRatio * 100.0);
         return 2;
     }

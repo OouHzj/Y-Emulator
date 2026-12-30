@@ -135,6 +135,7 @@ include(CTest)
 if(BUILD_TESTING)
     add_test(NAME ycore-cli-selftest COMMAND ycore-cli --selftest)
     add_test(NAME ycore-safety-test COMMAND ycore-safety-test)
+    set_tests_properties(ycore-safety-test PROPERTIES TIMEOUT 30)
     add_test(
         NAME sample-md-deterministic
         COMMAND ycore-cli --core md --rom "${CMAKE_CURRENT_SOURCE_DIR}/gba/hmds-mddemo.bin" --frames 60 --hash

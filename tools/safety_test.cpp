@@ -26,6 +26,7 @@
 
 void LogInit(const char* path) { (void)path; }
 void LogWrite(LogLevel, const char*, ...) {}
+int RunCoreAudio(const char* id, const char* rom, int frames);
 
 namespace {
 
@@ -420,6 +421,28 @@ int main()
               !fs::exists(dosWork / "safe.txt", ec));
 
         fs::current_path(origCwd, ec);
+    }
+
+    // 7. On-demand mixers never return an empty queue. The diagnostic must
+    // finish even when the test program does not drive any audio channels.
+    {
+        const auto samples = fs::path(__FILE__).parent_path().parent_path() / "samples";
+        const auto psx = tmpDir / "loop.ps-exe";
+        std::vector<uint8_t> exe(0x808);
+        std::memcpy(exe.data(), "PS-X EXE", 8);
+        exe[0x12] = exe[0x1a] = 1;     // entry and load address 0x80010000
+        exe[0x13] = exe[0x1b] = 0x80;
+        exe[0x1c] = 8;
+        exe[0x801] = 0x40;             // j 0x80010000, nop
+        exe[0x803] = 0x08;
+        WriteBytes(psx, exe);
+        auto finishes = [](const char* core, const fs::path& rom) {
+            const int rc = RunCoreAudio(core, rom.string().c_str(), 4);
+            return rc == 0 || rc == 4;  // audio or silence, both require actual samples
+        };
+        Check("CPS2 audio diagnostic terminates", finishes("cps2", samples / "cps2-demo.bin"));
+        Check("NeoGeo audio diagnostic terminates", finishes("neogeo", samples / "neogeo-demo.p1"));
+        Check("PSX audio diagnostic terminates", finishes("psx", psx));
     }
 
     fs::remove_all(tmpDir, ec);
