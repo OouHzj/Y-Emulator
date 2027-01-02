@@ -3300,6 +3300,38 @@ static bool HasExtCI(const std::string& p, const char* ext)
     return true;
 }
 
+static long long g_sessionStartSec = 0;
+
+static void FlushSessionPlaytimeAndCover(IEmulatorCore* core, const std::string& romPath)
+{
+    if (!core || romPath.empty()) return;
+    const long long nowSec = (long long)time(nullptr);
+    bool changed = false;
+    if (g_sessionStartSec > 0 && nowSec > g_sessionStartSec) {
+        const long long delta = nowSec - g_sessionStartSec;
+        if (delta > 0 && delta < 86400 * 7) {
+            g_lib.AddPlayTime(romPath, delta);
+            changed = true;
+        }
+    }
+    g_sessionStartSec = nowSec;
+    const uint16_t* fb = core->GetScreen(0);
+    const int w = core->ScreenWidth();
+    const int h = core->ScreenHeight();
+    if (fb && w > 0 && h > 0) {
+        uint64_t hash = 14695981039346656037ull;
+        for (unsigned char c : romPath) { hash ^= c; hash *= 1099511628211ull; }
+        CreateDirectoryA("covers", nullptr);
+        char cp[128];
+        snprintf(cp, sizeof(cp), "covers/%016llX.bmp", (unsigned long long)hash);
+        if (GameLibrary::SaveCoverThumbnail565(cp, fb, w, h)) {
+            g_lib.SetCoverPath(romPath, cp);
+            changed = true;
+        }
+    }
+    if (changed) g_lib.Save(GameLibrary::DefaultPath());
+}
+
 static bool FlushDesktopBattery(IEmulatorCore* core, const std::string& romPath, bool force)
 {
     if (!core || romPath.empty() || !core->HasBatterySave()) return true;
@@ -3413,6 +3445,7 @@ bool StartGame(const std::string& path)
             }
         }
         FlushDesktopBattery(g_core, g_curRomPath, false);
+        FlushSessionPlaytimeAndCover(g_core, g_curRomPath);
     }
     std::string err;
     if (!c->LoadROM(loadPath, err)) { LOGW("主界面: 载入失败 %s（%s）", loadPath.c_str(), err.c_str()); return false; }
@@ -3425,6 +3458,7 @@ bool StartGame(const std::string& path)
     g_audioRate = c->SampleRate();
     CrashSetContext(path.c_str(), c->CoreName());
     g_curRomPath = path;
+    g_sessionStartSec = (long long)time(nullptr);
     const int ix = g_lib.Touch(path);
     RebuildHomeView();
     const auto launched = std::find(g_homeView.begin(), g_homeView.end(), ix);
@@ -8751,6 +8785,9 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
     // 窗口模式退出时统一落盘当前活动核的电池/记忆卡存档
     if (!savNone && g_core) {
         FlushDesktopBattery(g_core, g_curRomPath, savSave);
+    }
+    if (g_core && !g_curRomPath.empty()) {
+        FlushSessionPlaytimeAndCover(g_core, g_curRomPath);
     }
     if (memReport) PrintMemReport();   // ★ 第 143 轮：退出时打印内存报告
     LOGI("统计: 帧=%lld fps=%.1f 掉帧=%d 仿真均值=%.2fms 峰值=%.2fms",

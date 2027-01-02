@@ -37,6 +37,7 @@
 #include "core/psx_gpu.h"
 #include "core/retro_hd.h"
 #include "core/retro_hd_pack.h"
+#include "core/library.h"
 #include <SDL2/SDL.h>
 #endif
 
@@ -463,9 +464,11 @@ int main(int argc, char** argv)
         if (audioDev != 0) SDL_PauseAudioDevice(audioDev, 0);
     }
 
-    SDL_GameController* pad = nullptr;
+    SDL_GameController* pads[2] = { nullptr, nullptr };
     for (int i = 0; i < SDL_NumJoysticks(); ++i) {
-        if (SDL_IsGameController(i)) { pad = SDL_GameControllerOpen(i); if (pad) break; }
+        if (!SDL_IsGameController(i)) continue;
+        if (!pads[0]) pads[0] = SDL_GameControllerOpen(i);
+        else if (!pads[1]) { pads[1] = SDL_GameControllerOpen(i); break; }
     }
 
     ScreenTex tex[2];
@@ -511,12 +514,18 @@ int main(int argc, char** argv)
                 running = false;
                 break;
             case SDL_CONTROLLERDEVICEADDED:
-                if (!pad && SDL_IsGameController(e.cdevice.which)) pad = SDL_GameControllerOpen(e.cdevice.which);
+                if (SDL_IsGameController(e.cdevice.which)) {
+                    if (!pads[0]) { pads[0] = SDL_GameControllerOpen(e.cdevice.which); if (pads[0]) setToast("P1 Gamepad Connected"); }
+                    else if (!pads[1]) { pads[1] = SDL_GameControllerOpen(e.cdevice.which); if (pads[1]) setToast("P2 Gamepad Connected"); }
+                }
                 break;
             case SDL_CONTROLLERDEVICEREMOVED:
-                if (pad && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) == e.cdevice.which) {
-                    SDL_GameControllerClose(pad);
-                    pad = nullptr;
+                for (int pi = 0; pi < 2; ++pi) {
+                    if (pads[pi] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pads[pi])) == e.cdevice.which) {
+                        SDL_GameControllerClose(pads[pi]);
+                        pads[pi] = nullptr;
+                        setToast(pi == 0 ? "P1 Gamepad Removed" : "P2 Gamepad Removed");
+                    }
                 }
                 break;
             case SDL_MOUSEBUTTONDOWN:
@@ -633,8 +642,10 @@ int main(int argc, char** argv)
         }
 
         bool padFastFwd = false, padRewind = false;
-        const uint32_t padKeys = ReadGamepadKeys(pad, padFastFwd, padRewind);
-        yeng::SetKeys(kbKeys | padKeys, 0);
+        bool pad2Ff = false, pad2Rw = false;
+        const uint32_t padKeys1 = ReadGamepadKeys(pads[0], padFastFwd, padRewind);
+        const uint32_t padKeys2 = ReadGamepadKeys(pads[1], pad2Ff, pad2Rw);
+        yeng::SetKeys(kbKeys | padKeys1, padKeys2);
 
         if (isNds && hasS1) {
             bool touchOn = false;
@@ -750,7 +761,16 @@ int main(int argc, char** argv)
     if (yeng::HasBattery()) {
         yeng::FlushBatteryFile(savPath, true);
     }
-    if (pad) SDL_GameControllerClose(pad);
+    if (frameCount >= 30) {
+        int cw = 0, ch = 0;
+        const uint16_t* cfb = yeng::Screen(0, cw, ch);
+        if (cfb && cw > 0 && ch > 0) {
+            GameLibrary::SaveCoverThumbnail565(StemWithExt(romArg, ".cover.bmp"), cfb, cw, ch);
+        }
+    }
+    for (int pi = 0; pi < 2; ++pi) {
+        if (pads[pi]) SDL_GameControllerClose(pads[pi]);
+    }
     if (audioDev != 0) SDL_CloseAudioDevice(audioDev);
     tex[0].Destroy();
     tex[1].Destroy();

@@ -24,6 +24,8 @@
 #include "core/psx_spu.h"
 #include "core/n64.h"
 #include "core/retro_hd_pack.h"
+#include "core/netplay.h"
+#include "core/library.h"
 #include "core/psx.h"
 #include "core/psx_cd.h"
 #include "core/psx_gpu.h"
@@ -1785,6 +1787,87 @@ void CheckStep4RetroHdPack(const fs::path& tmpDir)
           offNoop && hitOk && sfcDumpOk && corruptRej);
 }
 
+void CheckStep5NetplayAndLibrary(const fs::path& tmpDir)
+{
+    // 1. Rollback Netplay packet CRC32 encode/decode & tamper rejection
+    ynet::InputPacket pkt{ 42u, 0x00A5u, 0x12345678u, 1u, 0u };
+    uint8_t wire[24] = {};
+    ynet::InputPacket decoded{};
+    const bool encOk = ynet::EncodePacket(pkt, wire) && ynet::DecodePacket(wire, decoded) &&
+                       decoded.frame == 42u && decoded.keys == 0x00A5u && decoded.stateHash == 0x12345678u && decoded.playerIdx == 1u;
+    wire[10] ^= 0x01u;
+    ynet::InputPacket bad{};
+    const bool crcRej = !ynet::DecodePacket(wire, bad);
+
+    // 2. Deterministic RollbackSession verification: late remote input triggers rollback + fast-forward resim
+    //    and converges bit-for-bit with an authoritative zero-latency reference run!
+    struct SimState { uint32_t x = 1, y = 1, frame = 0; };
+    auto stepModel = [](SimState& st, uint32_t p1, uint32_t p2) {
+        st.x = st.x * 1103515245u + 12345u + p1 * 17u + p2 * 31u;
+        st.y ^= (st.x >> 7) + p2 * 131u;
+        st.frame++;
+    };
+    // Authoritative reference for frames 0..7 with known inputs
+    const uint32_t p1Seq[8] = { 1, 2, 0, 4, 4, 0, 8, 1 };
+    const uint32_t p2Seq[8] = { 0, 0, 5, 5, 9, 0, 3, 3 };
+    SimState ref{};
+    for (int f = 0; f < 8; ++f) stepModel(ref, p1Seq[f], p2Seq[f]);
+
+    SimState live{};
+    ynet::RollbackSession sess;
+    sess.Configure(0, 0, 8,
+        [&](std::string& out) {
+            out.resize(sizeof(SimState));
+            std::memcpy(out.data(), &live, sizeof(SimState));
+            return true;
+        },
+        [&](const std::string& in) {
+            if (in.size() != sizeof(SimState)) return false;
+            std::memcpy(&live, in.data(), sizeof(SimState));
+            return true;
+        },
+        [&](uint32_t p1, uint32_t p2) { stepModel(live, p1, p2); });
+
+    // Run frames 0..5 with remote inputs delayed by 3 frames (forcing mispredictions on frames 2 & 4!)
+    for (int f = 0; f < 8; ++f) {
+        sess.SubmitLocalInput(p1Seq[f]);
+        sess.AdvanceFrame();
+        if (f >= 3) {
+            ynet::InputPacket rp{ (uint32_t)(f - 3), p2Seq[f - 3], 0u, 1u, 0u };
+            sess.OnRemoteInput(rp);
+        }
+    }
+    // Deliver final 3 delayed remote packets (frames 5, 6, 7)
+    for (int f = 5; f < 8; ++f) {
+        ynet::InputPacket rp{ (uint32_t)f, p2Seq[f], 0u, 1u, 0u };
+        sess.OnRemoteInput(rp);
+    }
+    const bool rollbackOk = (sess.Stats().rollbackCount >= 2u && sess.Stats().resimFrames >= 4u &&
+                             live.x == ref.x && live.y == ref.y && live.frame == ref.frame);
+
+    // 3. GameLibrary playtime tracking + auto cover thumbnail BMP + JSON roundtrip
+    const fs::path libJson = tmpDir / "step5_library.json";
+    const fs::path coverBmp = tmpDir / "demo_cover.bmp";
+    std::vector<uint16_t> fb(240 * 160, 0xF800u);
+    const bool thumbOk = GameLibrary::SaveCoverThumbnail565(coverBmp.string(), fb.data(), 240, 160) &&
+                         fs::exists(coverBmp) && fs::file_size(coverBmp) == (54u + 160u * 120u * 3u);
+    GameLibrary lib;
+    lib.UpsertWithMeta("rom/test_demo.gba", "Test Demo", "gba");
+    lib.AddPlayTime("rom/test_demo.gba", 3725);
+    lib.SetCoverPath("rom/test_demo.gba", coverBmp.string());
+    const bool saved = lib.Save(libJson.string().c_str());
+    GameLibrary lib2;
+    const bool loaded = lib2.Load(libJson.string().c_str());
+    const int idx = lib2.FindByPath("rom/test_demo.gba");
+    const bool libOk = saved && loaded && idx >= 0 &&
+                       lib2.Entries()[(size_t)idx].totalPlaySec == 3725 &&
+                       lib2.Entries()[(size_t)idx].coverPath == coverBmp.string() &&
+                       GameLibrary::FormatPlayTime(3725) == "1h 2m";
+
+    Check("Step 5 Netplay & Library (CRC32 packet, deterministic rollback resim convergence, cover thumb & playtime)",
+          encOk && crcRej && rollbackOk && thumbOk && libOk);
+}
+
 void CheckAudioDspEdgeCases()
 {
     yaudio::AudioDsp dsp;
@@ -1982,6 +2065,7 @@ int main()
     CheckPspCore();
     CheckStep3PsxAndN64();
     CheckStep4RetroHdPack(tmpDir);
+    CheckStep5NetplayAndLibrary(tmpDir);
     CheckAudioDspEdgeCases();
 
     fs::remove_all(tmpDir, ec);

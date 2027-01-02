@@ -20,8 +20,10 @@ struct GameEntry {
     std::string coreId;               // nds/gba/gb/nes/md/pce/wsc/sfc；空 = 不认识
     long long   lastPlayedSec = 0;    // 0 = 从未玩过
     int         playCount = 0;
+    long long   totalPlaySec = 0;     // 累计游玩时长（秒）
     bool        favorite = false;
     std::string tags;                 // ★ 第 281 轮：标签（逗号分隔，UTF-8，去重）
+    std::string coverPath;            // 自动抓取的最后一帧封面缩略图路径（可选）
 };
 
 class GameLibrary {
@@ -71,6 +73,10 @@ public:
     // 预设标签表（面板用；顺序即显示顺序）
     static const std::vector<std::string>& PresetTags();
     int  ToggleTag(const std::string& path, const std::string& tag);   // 1=加 0=去 -1=无此条目
+    int  AddPlayTime(const std::string& path, long long deltaSec);     // 累加游玩时长（秒）
+    int  SetCoverPath(const std::string& path, const std::string& coverPath);
+    static bool SaveCoverThumbnail565(const std::string& bmpPath, const uint16_t* fb, int w, int h);
+    static std::string FormatPlayTime(long long sec);
     std::vector<int> Filter(const std::vector<int>& in, const std::string& q) const;  // 子串、大小写不敏感
     // ★ 第 253 轮：按核过滤（coreId 为空 = 不过滤）
     std::vector<int> FilterCore(const std::vector<int>& in, const std::string& coreId) const;

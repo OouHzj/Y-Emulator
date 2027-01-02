@@ -81,9 +81,11 @@ bool GameLibrary::Save(const char* path) const
     for (size_t i = 0; i < mEntries.size(); i++) {
         const GameEntry& e = mEntries[i];
         fprintf(f, "    {\"path\": \"%s\", \"title\": \"%s\", \"core\": \"%s\", "
-                   "\"lastPlayed\": %lld, \"plays\": %d, \"fav\": %d, \"tags\": \"%s\"}%s\n",
+                   "\"lastPlayed\": %lld, \"plays\": %d, \"playSec\": %lld, \"fav\": %d, "
+                   "\"tags\": \"%s\", \"cover\": \"%s\"}%s\n",
                 e.path.c_str(), e.title.c_str(), e.coreId.c_str(),
-                e.lastPlayedSec, e.playCount, e.favorite ? 1 : 0, e.tags.c_str(),
+                e.lastPlayedSec, e.playCount, e.totalPlaySec, e.favorite ? 1 : 0,
+                e.tags.c_str(), e.coverPath.c_str(),
                 (i + 1 < mEntries.size()) ? "," : "");
     }
     fprintf(f, "  ],\n  \"sort\": %d\n}\n", mSortMode);   // ★ 第 280 轮：排序偏好
@@ -142,8 +144,10 @@ bool GameLibrary::Load(const char* path)
         long long v = 0;
         if (GetInt(line, "lastPlayed", &v)) e.lastPlayedSec = v;
         if (GetInt(line, "plays", &v))      e.playCount = (int)v;
+        if (GetInt(line, "playSec", &v))    e.totalPlaySec = v;
         if (GetInt(line, "fav", &v))        e.favorite = (v != 0);
         GetStr(line, "tags", &e.tags);                    // ★ 第 281 轮：标签（可缺省）
+        GetStr(line, "cover", &e.coverPath);              // 自动封面缩略图路径（可缺省）
         mEntries.push_back(e);
     }
     fclose(f);
@@ -624,4 +628,82 @@ int GameLibrary::ToggleTag(const std::string& path, const std::string& tag)
     }
     mEntries[i].tags = AddTag(mEntries[i].tags, tag);
     return 1;
+}
+
+int GameLibrary::AddPlayTime(const std::string& path, long long deltaSec)
+{
+    if (deltaSec <= 0) return FindByPath(path);
+    const int i = Ensure(path);
+    if (i < 0) return -1;
+    mEntries[i].totalPlaySec += deltaSec;
+    return i;
+}
+
+int GameLibrary::SetCoverPath(const std::string& path, const std::string& coverPath)
+{
+    const int i = Ensure(path);
+    if (i < 0) return -1;
+    mEntries[i].coverPath = coverPath;
+    return i;
+}
+
+std::string GameLibrary::FormatPlayTime(long long sec)
+{
+    if (sec <= 0) return "0m";
+    if (sec < 60) return "<1m";
+    const long long mins = sec / 60;
+    if (mins < 60) return std::to_string(mins) + "m";
+    const long long hrs = mins / 60;
+    const long long rem = mins % 60;
+    return std::to_string(hrs) + "h " + std::to_string(rem) + "m";
+}
+
+bool GameLibrary::SaveCoverThumbnail565(const std::string& bmpPath, const uint16_t* fb, int w, int h)
+{
+    if (bmpPath.empty() || !fb || w <= 0 || h <= 0) return false;
+    constexpr int kThumbW = 160;
+    constexpr int kThumbH = 120;
+    constexpr int kRowBytes = kThumbW * 3; // 480, 4 字节对齐
+    constexpr int kImgBytes = kRowBytes * kThumbH;
+    constexpr int kFileBytes = 54 + kImgBytes;
+
+    std::vector<uint8_t> out((size_t)kFileBytes, 0);
+    out[0] = 'B'; out[1] = 'M';
+    auto put32 = [&](int at, uint32_t v) {
+        out[(size_t)at + 0] = (uint8_t)(v & 0xFFu);
+        out[(size_t)at + 1] = (uint8_t)((v >> 8) & 0xFFu);
+        out[(size_t)at + 2] = (uint8_t)((v >> 16) & 0xFFu);
+        out[(size_t)at + 3] = (uint8_t)((v >> 24) & 0xFFu);
+    };
+    put32(2, (uint32_t)kFileBytes);
+    put32(10, 54u);
+    put32(14, 40u);
+    put32(18, (uint32_t)kThumbW);
+    put32(22, (uint32_t)kThumbH);
+    out[26] = 1;
+    out[28] = 24;
+    put32(34, (uint32_t)kImgBytes);
+
+    // 盒采样缩放 RGB565 -> 160×120 24bpp BGR BMP（自底向上）
+    for (int ty = 0; ty < kThumbH; ++ty) {
+        const int sy = (ty * h) / kThumbH;
+        const int dstRow = (kThumbH - 1 - ty) * kRowBytes;
+        for (int tx = 0; tx < kThumbW; ++tx) {
+            const int sx = (tx * w) / kThumbW;
+            const uint16_t c = fb[(size_t)sy * (size_t)w + (size_t)sx];
+            const uint8_t r = (uint8_t)(((c >> 11) & 31u) * 255u / 31u);
+            const uint8_t g = (uint8_t)(((c >> 5) & 63u) * 255u / 63u);
+            const uint8_t b = (uint8_t)((c & 31u) * 255u / 31u);
+            const size_t pos = (size_t)(54 + dstRow + tx * 3);
+            out[pos + 0] = b;
+            out[pos + 1] = g;
+            out[pos + 2] = r;
+        }
+    }
+
+    FILE* f = fopen(bmpPath.c_str(), "wb");
+    if (!f) return false;
+    const size_t nw = fwrite(out.data(), 1, out.size(), f);
+    fclose(f);
+    return nw == out.size();
 }
