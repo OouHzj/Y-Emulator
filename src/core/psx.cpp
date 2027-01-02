@@ -422,6 +422,151 @@ u8   s_mcXor = 0;
 u8   s_mcBuf[128] = {};
 u8   s_sioRx = 0xFFu;
 bool s_sioRxPending = false;
+// Step 3: DualShock 模拟摇杆（0x73 9 字节协议）静态扩展
+bool s_dsAnalog = false;
+bool s_dsConfig = false;
+u8   s_padCmd   = 0x42u;
+u8   s_analogLX = 0x80u, s_analogLY = 0x80u, s_analogRX = 0x80u, s_analogRY = 0x80u;
+
+// Step 3: PS1 MDEC 硬件视频解码器（0x1F801820/0x1F801824 + DMA0/DMA1）静态扩展
+struct PsxMdecState {
+    u8  lumaQt[64] = {};
+    u8  chromaQt[64] = {};
+    int16_t scaleTbl[64] = {};
+    u32 cmd = 0;            // 0=idle, 1=decode, 2=quant, 3=scale
+    u32 remWords = 0;
+    u32 depth = 2;          // 2=15bpp, 3=24bpp
+    bool signedOut = false;
+    bool setBit15 = false;
+    bool qtHasChroma = false;
+    std::vector<u16> inHalfs;
+    std::vector<u32> outFifo;
+    size_t outPos = 0;
+
+    void Reset() {
+        cmd = 0; remWords = 0; depth = 2; signedOut = false; setBit15 = false; qtHasChroma = false;
+        inHalfs.clear(); outFifo.clear(); outPos = 0;
+        for (int i = 0; i < 64; ++i) { lumaQt[i] = 16; chromaQt[i] = 16; }
+        // 标准 MDEC 1D IDCT 缩放表近似初值（可由 Cmd 3 SetScaleTable 覆盖）
+        static const int16_t kDefScale[64] = {
+            23170, 23170, 23170, 23170, 23170, 23170, 23170, 23170,
+            32138, 27245, 18204,  6392, -6392,-18204,-27245,-32138,
+            30273, 12539,-12539,-30273,-30273,-12539, 12539, 30273,
+            27245, -6392,-32138,-18204, 18204, 32138,  6392,-27245,
+            23170,-23170,-23170, 23170, 23170,-23170,-23170, 23170,
+            18204,-32138,  6392, 27245,-27245, -6392, 32138,-18204,
+            12539,-30273, 30273,-12539,-12539, 30273,-30273, 12539,
+             6392,-18204, 27245,-32138, 32138,-27245, 18204, -6392,
+        };
+        std::memcpy(scaleTbl, kDefScale, sizeof(scaleTbl));
+    }
+};
+PsxMdecState s_mdec;
+bool s_mdecInit = false;
+
+void EnsureMdecInit()
+{
+    if (!s_mdecInit) { s_mdecInit = true; s_mdec.Reset(); }
+}
+
+static inline int ClampInt(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+static bool MdecDecodeBlock(const std::vector<u16>& src, size_t& pos, const u8 qt[64], int out64[64])
+{
+    static const u8 kZigZag[64] = {
+         0,  1,  8, 16,  9,  2,  3, 10,
+        17, 24, 32, 25, 18, 11,  4,  5,
+        12, 19, 26, 33, 40, 48, 41, 34,
+        27, 20, 13,  6,  7, 14, 21, 28,
+        35, 42, 49, 56, 57, 50, 43, 36,
+        29, 22, 15, 23, 30, 37, 44, 51,
+        58, 59, 52, 45, 38, 31, 39, 46,
+        53, 60, 61, 54, 47, 55, 62, 63
+    };
+    while (pos < src.size() && src[pos] == 0xFE00u) pos++;
+    if (pos >= src.size()) return false;
+
+    int blk[64] = {};
+    const u16 hdr = src[pos++];
+    const int qScale = (hdr >> 10) & 0x3F;
+    const int dc = ((int)(hdr & 0x3FFu) << 22) >> 22; // 10-bit signed
+    blk[0] = ClampInt(dc * (int)qt[0], -1024, 1023);
+
+    int k = 0;
+    while (pos < src.size()) {
+        const u16 rle = src[pos++];
+        if (rle == 0xFE00u) break;
+        k += ((rle >> 10) & 0x3F) + 1;
+        if (k >= 64) break;
+        const int ac = ((int)(rle & 0x3FFu) << 22) >> 22;
+        const int val = (qScale == 0) ? (ac * 2) : ((ac * (int)qt[k] * qScale + 4) / 8);
+        blk[kZigZag[k]] = ClampInt(val, -1024, 1023);
+    }
+
+    // 两趟可分离 8×8 2D IDCT（直接采用 MDEC scaleTbl）
+    int tmp[64] = {};
+    for (int x = 0; x < 8; ++x) {
+        for (int y = 0; y < 8; ++y) {
+            int64_t sum = 0;
+            for (int u = 0; u < 8; ++u) sum += (int64_t)blk[u * 8 + x] * (int64_t)s_mdec.scaleTbl[u * 8 + y];
+            tmp[y * 8 + x] = (int)((sum + (1 << 15)) >> 16);
+        }
+    }
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            int64_t sum = 0;
+            for (int u = 0; u < 8; ++u) sum += (int64_t)tmp[y * 8 + u] * (int64_t)s_mdec.scaleTbl[u * 8 + x];
+            out64[y * 8 + x] = ClampInt((int)((sum + (1 << 15)) >> 16), -128, 127);
+        }
+    }
+    return true;
+}
+
+static void MdecRunDecodeBuffer()
+{
+    size_t pos = 0;
+    std::vector<u8> bytes;
+    while (pos < s_mdec.inHalfs.size()) {
+        int cr[64] = {}, cb[64] = {}, yBlk[4][64] = {};
+        if (!MdecDecodeBlock(s_mdec.inHalfs, pos, s_mdec.chromaQt, cr)) break;
+        if (!MdecDecodeBlock(s_mdec.inHalfs, pos, s_mdec.chromaQt, cb)) break;
+        for (int b = 0; b < 4; ++b) {
+            if (!MdecDecodeBlock(s_mdec.inHalfs, pos, s_mdec.lumaQt, yBlk[b])) break;
+        }
+        // 16×16 宏块 YCbCr -> RGB15 / RGB24 输出
+        for (int py = 0; py < 16; ++py) {
+            for (int px = 0; px < 16; ++px) {
+                const int sub = ((py >> 3) << 1) | (px >> 3);
+                const int Y  = yBlk[sub][(py & 7) * 8 + (px & 7)];
+                const int Cr = cr[(py >> 1) * 8 + (px >> 1)];
+                const int Cb = cb[(py >> 1) * 8 + (px >> 1)];
+                int R = ClampInt(Y + ((359 * Cr) >> 8), -128, 127);
+                int G = ClampInt(Y - ((88 * Cb + 183 * Cr) >> 8), -128, 127);
+                int B = ClampInt(Y + ((454 * Cb) >> 8), -128, 127);
+                if (!s_mdec.signedOut) { R += 128; G += 128; B += 128; }
+                const u8 r8 = (u8)ClampInt(R, 0, 255);
+                const u8 g8 = (u8)ClampInt(G, 0, 255);
+                const u8 b8 = (u8)ClampInt(B, 0, 255);
+                if (s_mdec.depth == 2u) {
+                    const u16 c15 = (u16)(((r8 >> 3) & 31u) | (((g8 >> 3) & 31u) << 5) | (((b8 >> 3) & 31u) << 10) |
+                                          (s_mdec.setBit15 ? 0x8000u : 0u));
+                    bytes.push_back((u8)(c15 & 0xFFu));
+                    bytes.push_back((u8)(c15 >> 8));
+                } else {
+                    bytes.push_back(r8);
+                    bytes.push_back(g8);
+                    bytes.push_back(b8);
+                }
+            }
+        }
+    }
+    s_mdec.outFifo.clear();
+    s_mdec.outPos = 0;
+    for (size_t i = 0; i + 3 < bytes.size(); i += 4) {
+        const u32 w = (u32)bytes[i] | ((u32)bytes[i + 1] << 8) | ((u32)bytes[i + 2] << 16) | ((u32)bytes[i + 3] << 24);
+        s_mdec.outFifo.push_back(w);
+    }
+}
 
 void EnsurePsxMemCardFormatted()
 {
@@ -471,6 +616,92 @@ void Psx::SioResetState()
     std::memset(s_psxScratch, 0, sizeof(s_psxScratch));
     s_sioMode = 0; s_sioCtrl = 0; s_sioBaud = 0x0088u;
     s_sioDev = 0; s_mcCmd = 0; s_mcStep = 0; s_sioRx = 0xFFu; s_sioRxPending = false;
+    s_dsAnalog = false; s_dsConfig = false; s_padCmd = 0x42u;
+    s_analogLX = s_analogLY = s_analogRX = s_analogRY = 0x80u;
+    s_mdecInit = true;
+    s_mdec.Reset();
+}
+
+void Psx::SetDualShockMode(bool enable) { s_dsAnalog = enable; }
+bool Psx::GetDualShockMode() { return s_dsAnalog; }
+void Psx::SetAnalogSticks(u8 lx, u8 ly, u8 rx, u8 ry)
+{
+    s_analogLX = lx; s_analogLY = ly; s_analogRX = rx; s_analogRY = ry;
+}
+
+u32 Psx::MdecReadData()
+{
+    EnsureMdecInit();
+    if (s_mdec.outPos < s_mdec.outFifo.size()) return s_mdec.outFifo[s_mdec.outPos++];
+    return 0u;
+}
+
+u32 Psx::MdecReadStat()
+{
+    EnsureMdecInit();
+    const bool outEmpty = (s_mdec.outPos >= s_mdec.outFifo.size());
+    const bool busy     = (s_mdec.remWords > 0u);
+    const u32 remField  = (s_mdec.remWords > 0u) ? ((s_mdec.remWords - 1u) & 0xFFFFu) : 0xFFFFu;
+    return (outEmpty ? (1u << 31) : 0u) | (busy ? (1u << 27) : 0u) |
+           ((s_mdec.depth & 3u) << 25) | (s_mdec.signedOut ? (1u << 24) : 0u) |
+           (s_mdec.setBit15 ? (1u << 23) : 0u) | remField;
+}
+
+void Psx::MdecWriteCtrl(u32 v)
+{
+    EnsureMdecInit();
+    if (v & 0x80000000u) s_mdec.Reset();
+}
+
+void Psx::MdecWriteCmd(u32 v)
+{
+    EnsureMdecInit();
+    if (s_mdec.remWords == 0u) {
+        const u32 op = (v >> 29) & 7u;
+        s_mdec.depth     = (v >> 27) & 3u;
+        s_mdec.signedOut = ((v >> 26) & 1u) != 0u;
+        s_mdec.setBit15  = ((v >> 25) & 1u) != 0u;
+        if (op == 1u) { // Decode Macroblock
+            s_mdec.cmd = 1u;
+            s_mdec.remWords = v & 0xFFFFu;
+            s_mdec.inHalfs.clear();
+            s_mdec.inHalfs.reserve((size_t)s_mdec.remWords * 2u);
+        } else if (op == 2u) { // Set Quant Table
+            s_mdec.cmd = 2u;
+            s_mdec.qtHasChroma = (v & 1u) != 0u;
+            s_mdec.remWords = s_mdec.qtHasChroma ? 32u : 16u;
+        } else if (op == 3u) { // Set Scale Table
+            s_mdec.cmd = 3u;
+            s_mdec.remWords = 32u;
+        }
+        return;
+    }
+
+    if (s_mdec.cmd == 1u) {
+        s_mdec.inHalfs.push_back((u16)(v & 0xFFFFu));
+        s_mdec.inHalfs.push_back((u16)(v >> 16));
+        if (--s_mdec.remWords == 0u) {
+            MdecRunDecodeBuffer();
+            s_mdec.cmd = 0u;
+        }
+    } else if (s_mdec.cmd == 2u) {
+        const u32 total = s_mdec.qtHasChroma ? 32u : 16u;
+        const u32 idx = total - s_mdec.remWords;
+        for (u32 b = 0; b < 4u; ++b) {
+            const u8 byte = (u8)((v >> (b * 8u)) & 0xFFu);
+            const u32 pos = idx * 4u + b;
+            if (pos < 64u) s_mdec.lumaQt[pos] = byte;
+            else if (pos < 128u) s_mdec.chromaQt[pos - 64u] = byte;
+        }
+        if (--s_mdec.remWords == 0u) s_mdec.cmd = 0u;
+    } else if (s_mdec.cmd == 3u) {
+        const u32 idx = 32u - s_mdec.remWords;
+        if (idx * 2u + 1u < 64u) {
+            s_mdec.scaleTbl[idx * 2u + 0u] = (int16_t)(v & 0xFFFFu);
+            s_mdec.scaleTbl[idx * 2u + 1u] = (int16_t)(v >> 16);
+        }
+        if (--s_mdec.remWords == 0u) s_mdec.cmd = 0u;
+    }
 }
 
 void Psx::MemCardClear()
@@ -504,6 +735,21 @@ u8 Psx::SioDataRd()
         s_sioRxPending = false;
         return s_sioRx;
     }
+    if (s_dsAnalog) {
+        // DualShock 模拟模式 (0x73)：9 字节标准应答 [FF, 73, 5A, padLo, padHi, RX, RY, LX, LY]
+        switch (joyStep) {
+        case 0: joyStep++; return 0xFFu;
+        case 1: joyStep++; return s_dsConfig ? 0xF3u : 0x73u;
+        case 2: joyStep++; return 0x5Au;
+        case 3: joyStep++; return (u8)(padLo & 0xFFu);
+        case 4: joyStep++; return (u8)(padHi & 0xFFu);
+        case 5: joyStep++; return s_analogRX;
+        case 6: joyStep++; return s_analogRY;
+        case 7: joyStep++; return s_analogLX;
+        case 8: joyStep = 0; return s_analogLY;
+        default: joyStep = 0; return 0xFFu;
+        }
+    }
     switch (joyStep) {
     case 0: joyStep++; return 0xFF;
     case 1: joyStep++; return 0x41;                // 数字手柄 ID 低
@@ -526,8 +772,18 @@ void Psx::SioDataWr(u8 v)
             s_sioRxPending = true;
             return;
         }
-        // Standard controller address (0x01) or legacy direct sequence: preserve 5-byte pad read path
-        joyStep = 0;
+        // Standard controller address (0x01) or DualShock config commands (0x43/0x44)
+        if (v == 0x01u) {
+            joyStep = 0;
+            s_padCmd = 0x42u;
+        } else if (joyStep == 1 && (v == 0x42u || v == 0x43u || v == 0x44u)) {
+            s_padCmd = v;
+        } else if (joyStep == 3) {
+            if (s_padCmd == 0x43u) s_dsConfig = (v != 0u);
+            else if (s_padCmd == 0x44u && s_dsConfig) s_dsAnalog = (v != 0u);
+        } else if (joyStep == 0) {
+            joyStep = 0;
+        }
         s_sioDev = 0;
         s_sioRxPending = false;
         return;
@@ -648,6 +904,8 @@ u32 Psx::IoRd(u32 a)
     if (a == 0x1F8010F4u) return dicr;
     if (a == 0x1F801810u) return g_gpu.ReadGpuRead();       // R1871: GPUREAD（支持 GP0 0xC0 读回）
     if (a == 0x1F801814u) return 0x14802000u;             // GPUSTAT 的 DMA/就绪位
+    if (a == 0x1F801820u) return MdecReadData();          // Step 3: MDEC0 数据输出口
+    if (a == 0x1F801824u) return MdecReadStat();          // Step 3: MDEC1 状态寄存器
     return 0;
 }
 
@@ -671,6 +929,8 @@ void Psx::IoWr(u32 a, u32 v)
         if (((v >> 24) & 0xFFu) == 0x08u) g_gpu.displayDepth24 = (v >> 4) & 0x01u;
         return;
     }   // GP1
+    if (a == 0x1F801820u) { MdecWriteCmd(v); return; }    // Step 3: MDEC0 命令/数据入口
+    if (a == 0x1F801824u) { MdecWriteCtrl(v); return; }   // Step 3: MDEC1 复位/控制口
 
     // R1022: DMA 通道寄存器写入；CHCR 的 bit24 是启动位
     if (a >= 0x1F801080u && a < 0x1F801100u) {
@@ -759,6 +1019,31 @@ int Psx::GpuDmaList(u32 addr)
 // ============================================================================
 void Psx::DmaStart(int ch)
 {
+    if (ch == 0) {
+        // Step 3: DMA 通道 0（RAM -> MDECin）
+        const u32 madr = dmaMadr[ch] & 0x001FFFFCu;
+        const u32 bs = dmaBcr[ch] & 0xFFFFu;
+        const u32 ba = (dmaBcr[ch] >> 16) & 0xFFFFu;
+        const u32 words = std::min<u32>((bs ? bs : 1u) * (ba ? ba : 1u), 65536u);
+        for (u32 i = 0; i < words; ++i) MdecWriteCmd(Rd((madr + i * 4u) & 0x001FFFFCu));
+        dmaChcr[ch] &= ~0x01000000u;
+        return;
+    }
+    if (ch == 1) {
+        // Step 3: DMA 通道 1（MDECout -> RAM）
+        const u32 madr = dmaMadr[ch] & 0x001FFFFCu;
+        const u32 bs = dmaBcr[ch] & 0xFFFFu;
+        const u32 ba = (dmaBcr[ch] >> 16) & 0xFFFFu;
+        const u32 words = std::min<u32>((bs ? bs : 1u) * (ba ? ba : 1u), 65536u);
+        for (u32 i = 0; i < words; ++i) {
+            const u32 w = MdecReadData();
+            const u32 o = (madr + i * 4u) & 0x001FFFFCu;
+            ram[o] = (u8)(w & 0xFFu); ram[o + 1] = (u8)((w >> 8) & 0xFFu);
+            ram[o + 2] = (u8)((w >> 16) & 0xFFu); ram[o + 3] = (u8)((w >> 24) & 0xFFu);
+        }
+        dmaChcr[ch] &= ~0x01000000u;
+        return;
+    }
     if (ch == 3) {
         // R1866: DMA 通道 3（CDROM -> PS1 主存 2MB RAM）
         const u32 madr = dmaMadr[ch] & 0x001FFFFCu;

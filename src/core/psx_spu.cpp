@@ -7,6 +7,8 @@
 //   f3: 98/64,  -55/64
 // ============================================================================
 #include "psx_spu.h"
+#include "psx_cd.h"
+#include <vector>
 
 Spu g_spu;
 
@@ -88,13 +90,21 @@ void Spu::Render(s16* out, int frames)
     for (int v = 0; v < 24; v++) {
         if (voices[v].on) active[nActive++] = v;
     }
-    if (nActive == 0 && reverbWet <= 0) {
+    const bool hasCd = Cd::HasCdAudio();
+    if (nActive == 0 && reverbWet <= 0 && !hasCd) {
         for (int i = 0; i < frames * 2; ++i) out[i] = 0;
         mixSamples += (u32)frames;
         return;
     }
+    std::vector<s16> cdBuf;
+    int cdGot = 0;
+    if (hasCd) {
+        cdBuf.assign((size_t)frames * 2u, 0);
+        cdGot = Cd::PopCdAudio(cdBuf.data(), frames);
+    }
     for (int i = 0; i < frames; i++) {
-        s32 l = 0, r = 0;
+        s32 l = (i < cdGot) ? (s32)cdBuf[(size_t)i * 2u + 0u] : 0;
+        s32 r = (i < cdGot) ? (s32)cdBuf[(size_t)i * 2u + 1u] : 0;
         for (int ai = 0; ai < nActive; ai++) {
             Voice& o = voices[active[ai]];
             if (!o.on) continue;

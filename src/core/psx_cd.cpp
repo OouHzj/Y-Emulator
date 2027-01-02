@@ -18,11 +18,31 @@ struct CdExtState {
     bool muted = false;
     bool reading = false;
     bool streamArmed = false;
+    bool cddaPlaying = false;
+    int  cddaStep = 1;       // 1=正常, 4=Forward, -4=Backward
+    int  cddaTickAcc = 0;
     u8   dataBuf[2048] = {};
     int  dataPos = 0;
     int  dataLen = 0;
+    // XA-ADPCM / CD-DA 立体声 44.1 kHz 输出环（存于文件静态区，不影响 struct Cd）
+    int16_t xaPrevL[2] = {};
+    int16_t xaPrevR[2] = {};
+    int16_t audioRing[16384 * 2] = {};
+    int     audioRd = 0;
+    int     audioWr = 0;
 };
 CdExtState s_cdExt;
+
+inline int16_t ClampS16(int32_t v) { return (int16_t)(v > 32767 ? 32767 : (v < -32768 ? -32768 : v)); }
+
+inline void PushCdStereoPair(int16_t l, int16_t r)
+{
+    if (s_cdExt.muted) { l = 0; r = 0; }
+    s_cdExt.audioRing[s_cdExt.audioWr * 2 + 0] = l;
+    s_cdExt.audioRing[s_cdExt.audioWr * 2 + 1] = r;
+    s_cdExt.audioWr = (s_cdExt.audioWr + 1) & 16383;
+    if (s_cdExt.audioWr == s_cdExt.audioRd) s_cdExt.audioRd = (s_cdExt.audioRd + 1) & 16383;
+}
 
 inline u32 BcdToBin(u8 v) { return (u32)(((v >> 4) & 0x0Fu) * 10u + (v & 0x0Fu)); }
 inline u8  BinToBcd(u32 v) {
@@ -83,6 +103,117 @@ u32 Cd::CurrentLba()
     return s_cdExt.curLba;
 }
 
+bool Cd::HasCdAudio()
+{
+    return s_cdExt.audioRd != s_cdExt.audioWr;
+}
+
+bool Cd::IsCddaPlaying()
+{
+    return s_cdExt.cddaPlaying;
+}
+
+int Cd::PopCdAudio(int16_t* outStereo, int frames)
+{
+    if (!outStereo || frames <= 0) return 0;
+    int n = 0;
+    while (s_cdExt.audioRd != s_cdExt.audioWr && n < frames) {
+        outStereo[n * 2 + 0] = s_cdExt.audioRing[s_cdExt.audioRd * 2 + 0];
+        outStereo[n * 2 + 1] = s_cdExt.audioRing[s_cdExt.audioRd * 2 + 1];
+        s_cdExt.audioRd = (s_cdExt.audioRd + 1) & 16383;
+        n++;
+    }
+    return n;
+}
+
+void Cd::PushCddaSector(const u8* pcm2352)
+{
+    if (!pcm2352) return;
+    // CD-DA 标准扇区 = 588 对 16-bit 小端立体声 PCM（44.1 kHz）
+    for (int i = 0; i < 588; ++i) {
+        const int16_t l = (int16_t)((u16)pcm2352[i * 4 + 0] | ((u16)pcm2352[i * 4 + 1] << 8));
+        const int16_t r = (int16_t)((u16)pcm2352[i * 4 + 2] | ((u16)pcm2352[i * 4 + 3] << 8));
+        PushCdStereoPair(l, r);
+    }
+}
+
+void Cd::DecodeXaSectorToAudio(const u8* subheader4, const u8* body2324)
+{
+    if (!subheader4 || !body2324) return;
+    // subheader4: [0]=file, [1]=channel, [2]=submode(bit2=Audio,bit6=RT), [3]=coding
+    const u8 file    = subheader4[0];
+    const u8 chan    = subheader4[1];
+    const u8 submode = subheader4[2];
+    const u8 coding  = subheader4[3];
+    if ((s_cdExt.mode & 0x08u) && (file != s_cdExt.filterFile || chan != s_cdExt.filterChan)) return;
+    if ((submode & 0x04u) == 0u) return; // 非音频扇区
+
+    const bool stereo    = (coding & 0x03u) == 1u;
+    const bool rate18900 = ((coding >> 2) & 0x03u) == 1u;
+    const bool bits8     = ((coding >> 4) & 0x03u) == 1u;
+    static const int kXaF[4][2] = { { 0, 0 }, { 60, 0 }, { 115, -52 }, { 98, -55 } };
+
+    // 临时解包 37.8 kHz / 18.9 kHz 立体声对，再线性重采样至 44.1 kHz
+    std::vector<int16_t> pcm;
+    pcm.reserve(4032 * 2);
+
+    for (int sg = 0; sg < 18; ++sg) {
+        const u8* grp = body2324 + sg * 128;
+        const int units = bits8 ? 4 : 8;
+        int16_t unitOut[8][28] = {};
+        for (int u = 0; u < units; ++u) {
+            const u8 hdr = grp[4 + u];
+            int shift = hdr & 0x0F;
+            if (shift > 12) shift = 9;
+            const int filt = (hdr >> 4) & 3;
+            const int f0 = kXaF[filt][0], f1 = kXaF[filt][1];
+            const bool rightCh = stereo && ((u & 1) != 0);
+            int16_t& p1 = rightCh ? s_cdExt.xaPrevR[0] : s_cdExt.xaPrevL[0];
+            int16_t& p2 = rightCh ? s_cdExt.xaPrevR[1] : s_cdExt.xaPrevL[1];
+            for (int s = 0; s < 28; ++s) {
+                int32_t raw = 0;
+                if (bits8) {
+                    const u8 b = grp[16 + s * 4 + u];
+                    raw = (int32_t)(int8_t)b << 8;
+                } else {
+                    const u8 b = grp[16 + s * 4 + (u >> 1)];
+                    const int nib = (u & 1) ? ((b >> 4) & 0x0F) : (b & 0x0F);
+                    raw = (int32_t)(int16_t)(nib << 12);
+                }
+                const int32_t pred = (p1 * f0 + p2 * f1 + 32) / 64;
+                const int16_t smp = ClampS16((raw >> shift) + pred);
+                unitOut[u][s] = smp;
+                p2 = p1;
+                p1 = smp;
+            }
+        }
+        if (stereo) {
+            for (int u = 0; u < units; u += 2) {
+                for (int s = 0; s < 28; ++s) {
+                    pcm.push_back(unitOut[u][s]);
+                    pcm.push_back(unitOut[u + 1][s]);
+                }
+            }
+        } else {
+            for (int u = 0; u < units; ++u) {
+                for (int s = 0; s < 28; ++s) {
+                    pcm.push_back(unitOut[u][s]);
+                    pcm.push_back(unitOut[u][s]);
+                }
+            }
+        }
+    }
+
+    const int inPairs = (int)(pcm.size() / 2);
+    if (inPairs <= 0) return;
+    // 37800 Hz -> 44100 Hz (7/6 倍)，18900 Hz -> 44100 Hz (7/3 倍)
+    const int outPairs = rate18900 ? ((inPairs * 7) / 3) : ((inPairs * 7) / 6);
+    for (int i = 0; i < outPairs; ++i) {
+        const int srcIdx = (i * inPairs) / outPairs;
+        PushCdStereoPair(pcm[(size_t)srcIdx * 2 + 0], pcm[(size_t)srcIdx * 2 + 1]);
+    }
+}
+
 static void PushResp(Cd& c, u8 v) { if (c.respN < 16) c.resp[c.respN++] = v; }
 
 void Cd::RegWr(u32 off, u8 v)
@@ -135,7 +266,7 @@ void Cd::Exec(u8 cmd)
     error = false;
     switch (cmd) {
     case 0x01:                              // GetStat
-        PushResp(*this, s_cdExt.reading ? 0x22 : 0x02);   // 有盘、就绪/读盘中
+        PushResp(*this, s_cdExt.cddaPlaying ? 0x82 : (s_cdExt.reading ? 0x22 : 0x02));
         irq = 3;
         break;
     case 0x02: {                            // Setloc (BCD mm, ss, ff -> LBA)
@@ -148,6 +279,27 @@ void Cd::Exec(u8 cmd)
         irq = 3;
         break;
     }
+    case 0x03:                              // Play (CD-DA 音轨播放)
+        s_cdExt.reading = false;
+        s_cdExt.streamArmed = false;
+        s_cdExt.cddaPlaying = true;
+        s_cdExt.cddaStep = 1;
+        s_cdExt.curLba = s_cdExt.targetLba;
+        PushResp(*this, 0x82);              // 电机运转 + Playing CD-DA
+        irq = 3;
+        break;
+    case 0x04:                              // Forward (CD-DA 快进)
+        s_cdExt.cddaPlaying = true;
+        s_cdExt.cddaStep = 4;
+        PushResp(*this, 0x82);
+        irq = 3;
+        break;
+    case 0x05:                              // Backward (CD-DA 快退)
+        s_cdExt.cddaPlaying = true;
+        s_cdExt.cddaStep = -4;
+        PushResp(*this, 0x82);
+        irq = 3;
+        break;
     case 0x06:                              // ReadN（带纠错连续流式读扇区）
     case 0x1B: {                            // ReadS（原始连续流式读扇区）
         s_cdExt.curLba = s_cdExt.targetLba;
@@ -174,12 +326,14 @@ void Cd::Exec(u8 cmd)
     case 0x09:                              // Pause
         s_cdExt.reading = false;
         s_cdExt.streamArmed = false;
+        s_cdExt.cddaPlaying = false;
         PushResp(*this, 0x02);
         irq = 3;
         break;
     case 0x0A:                              // Init
         s_cdExt.reading = false;
         s_cdExt.streamArmed = false;
+        s_cdExt.cddaPlaying = false;
         s_cdExt.mode = 0;
         s_cdExt.muted = false;
         s_cdExt.filterFile = 0;
@@ -300,6 +454,31 @@ void Cd::Exec(u8 cmd)
 // ============================================================================
 void Cd::Tick(int cycles)
 {
+    // CD-DA 75 Hz 音轨持续推进（33.8688 MHz / 75 ≈ 451,584 周期/扇区）
+    if (s_cdExt.cddaPlaying && sectors > 0u) {
+        s_cdExt.cddaTickAcc += cycles;
+        if (s_cdExt.cddaTickAcc >= 451584) {
+            s_cdExt.cddaTickAcc -= 451584;
+            u8 sec[2048] = {};
+            if (ReadSector(s_cdExt.curLba, sec)) {
+                // 2048B 扇区视为 512 对立体声 16-bit PCM 推入混音环
+                for (int i = 0; i < 512; ++i) {
+                    const int16_t l = (int16_t)((u16)sec[i * 4 + 0] | ((u16)sec[i * 4 + 1] << 8));
+                    const int16_t r = (int16_t)((u16)sec[i * 4 + 2] | ((u16)sec[i * 4 + 3] << 8));
+                    PushCdStereoPair(l, r);
+                }
+                const int64_t next = (int64_t)s_cdExt.curLba + s_cdExt.cddaStep;
+                if (next < 0 || next >= (int64_t)sectors) {
+                    s_cdExt.cddaPlaying = false;
+                } else {
+                    s_cdExt.curLba = (u32)next;
+                    s_cdExt.targetLba = s_cdExt.curLba;
+                }
+            } else {
+                s_cdExt.cddaPlaying = false;
+            }
+        }
+    }
     if (irqPending || irqDelay <= 0) return;
     irqDelay -= cycles;
     if (irqDelay <= 0) {

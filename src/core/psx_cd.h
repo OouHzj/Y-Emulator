@@ -48,6 +48,12 @@ struct Cd {
     static u8   ReadDataByte();
     static u32  ReadDataWord();
     static u32  CurrentLba();
+    // Step 3: CD-DA 音轨与 XA-ADPCM 语音解码输出（零新增 struct Cd 成员，保持 2,775,704 B 存档格式不变）
+    static void DecodeXaSectorToAudio(const u8* subheader4, const u8* body2324);
+    static void PushCddaSector(const u8* pcm2352);
+    static bool HasCdAudio();
+    static int  PopCdAudio(int16_t* outStereo, int frames);
+    static bool IsCddaPlaying();
 
     void SetImage(const u8* data, size_t size) {
         image.assign(data, data + size);

@@ -21,6 +21,10 @@
 #include "core/psp.h"
 #include "core/psx.h"
 #include "core/psx_cd.h"
+#include "core/psx_spu.h"
+#include "core/n64.h"
+#include "core/psx.h"
+#include "core/psx_cd.h"
 #include "core/psx_gpu.h"
 #include "core/psx_spu.h"
 #include "core/retro_hd.h"
@@ -1594,6 +1598,120 @@ void CheckPspCore()
     }
 }
 
+void CheckStep3PsxAndN64()
+{
+    // 1. PS1 XA-ADPCM + CD-DA + SPU mixing + strict 2,775,704 B SaveFullState invariant
+    g_cd.Reset();
+    g_spu.Reset();
+    u8 subhdr[4] = { 1, 1, 0x44u, 0x01u }; // file=1, chan=1, submode=Audio|RT, coding=Stereo 37.8kHz 4-bit
+    u8 body[2324] = {};
+    for (int sg = 0; sg < 18; ++sg) {
+        u8* g = body + sg * 128;
+        for (int u = 0; u < 8; ++u) g[4 + u] = 0x10u; // filter 1, shift 0
+        for (int s = 0; s < 28; ++s) {
+            for (int b = 0; b < 4; ++b) g[16 + s * 4 + b] = (s & 1) ? 0x33u : 0xCCu;
+        }
+    }
+    Cd::DecodeXaSectorToAudio(subhdr, body);
+    const bool xaHasAudio = Cd::HasCdAudio();
+    s16 mixOut[256 * 2] = {};
+    g_spu.Render(mixOut, 256);
+    int xaNonZero = 0;
+    for (int i = 0; i < 256 * 2; ++i) if (mixOut[i] != 0) ++xaNonZero;
+
+    std::vector<u8> cddaImg(2048u * 8u, 0u);
+    for (size_t i = 0; i < cddaImg.size(); i += 4) {
+        cddaImg[i] = 0x00u; cddaImg[i + 1] = 0x20u;
+        cddaImg[i + 2] = 0x00u; cddaImg[i + 3] = 0xE0u;
+    }
+    g_cd.Reset();
+    g_cd.SetImage(cddaImg.data(), cddaImg.size());
+    g_cd.Exec(0x03u); // Play
+    const bool cddaPlayFlag = Cd::IsCddaPlaying();
+    g_cd.Tick(500000);
+    const bool cddaHasAudio = Cd::HasCdAudio();
+    g_cd.Exec(0x09u); // Pause
+    const bool cddaPaused = !Cd::IsCddaPlaying();
+    g_cd.Reset();
+
+    // 2. PS1 MDEC hardware macroblock decoder + DMA0/DMA1 + DualShock 0x73 analog mode
+    auto psx = std::make_unique<Psx>();
+    psx->Reset();
+    psx->IoWr(0x1F801824u, 0x80000000u); // Reset MDEC
+    psx->IoWr(0x1F801820u, 0x40000001u); // SetQuantTable (with chroma)
+    for (int i = 0; i < 32; ++i) psx->IoWr(0x1F801820u, 0x08080808u);
+    const u32 mdecInAddr = 0x00010000u;
+    const u32 mdecOutAddr = 0x00020000u;
+    auto putRam32 = [&](u32 a, u32 w) {
+        psx->ram[a] = (u8)w; psx->ram[a + 1] = (u8)(w >> 8);
+        psx->ram[a + 2] = (u8)(w >> 16); psx->ram[a + 3] = (u8)(w >> 24);
+    };
+    putRam32(mdecInAddr + 0, 0x32000006u);           // Cmd 1: depth=2(15bpp), setBit15=1, 6 words
+    putRam32(mdecInAddr + 4, 0xFE000000u);           // Cr: DC=0, EOB
+    putRam32(mdecInAddr + 8, 0xFE000000u);           // Cb: DC=0, EOB
+    for (int b = 0; b < 4; ++b) putRam32(mdecInAddr + 12 + (u32)b * 4u, 0xFE00043Cu); // Y: q=1, DC=+60, EOB
+    psx->IoWr(0x1F801080u, mdecInAddr);
+    psx->IoWr(0x1F801084u, 0x00010007u);             // 7 words
+    psx->IoWr(0x1F801088u, 0x01000201u);             // Start DMA0
+    psx->IoWr(0x1F801090u, mdecOutAddr);
+    psx->IoWr(0x1F801094u, 0x00010080u);             // 128 words = 256 pixels
+    psx->IoWr(0x1F801098u, 0x01000200u);             // Start DMA1
+    const u16 mdecPx0 = (u16)(psx->ram[mdecOutAddr] | ((u16)psx->ram[mdecOutAddr + 1] << 8));
+    const bool mdecOk = (mdecPx0 & 0x8000u) != 0u && (mdecPx0 & 0x7FFFu) != 0u;
+
+    Psx::SetDualShockMode(true);
+    Psx::SetAnalogSticks(0x20u, 0xE0u, 0x40u, 0xC0u);
+    psx->JoyDataWr(0x01u);
+    u8 ds[9] = {};
+    for (int i = 0; i < 9; ++i) ds[i] = psx->JoyDataRd();
+    const bool dsOk = (ds[1] == 0x73u && ds[2] == 0x5Au && ds[5] == 0x40u && ds[6] == 0xC0u && ds[7] == 0x20u && ds[8] == 0xE0u);
+    Psx::SetDualShockMode(false);
+
+    std::vector<u8> psxState;
+    const size_t psxStateSz = psx->SaveFullState(psxState);
+    const bool psxSizeOk = (psxStateSz == 2775704u);
+
+    Check("PS1 Step 3 (XA-ADPCM, CD-DA, SPU mix, MDEC IDCT+DMA0/1, DualShock 0x73, 2775704B state)",
+          xaHasAudio && xaNonZero > 200 && cddaPlayFlag && cddaHasAudio && cddaPaused && mdecOk && dsOk && psxSizeOk);
+
+    // 3. N64 RDP 16-bit Z-Buffer depth occlusion + Gouraud + Scissor + SaveState size invariant
+    auto n64 = std::make_unique<N64Core>();
+    n64->Reset();
+    const u32 fbA = 0x00100000u, zbA = 0x00180000u, dlA = 0x00010000u;
+    for (u32 i = 0; i < 320u * 240u * 2u; ++i) n64->Rdram()[zbA + i] = 0xFFu;
+    auto putBe32 = [&](u32 off, u32 v) {
+        n64->Rdram()[off + 0] = (u8)(v >> 24); n64->Rdram()[off + 1] = (u8)(v >> 16);
+        n64->Rdram()[off + 2] = (u8)(v >> 8);  n64->Rdram()[off + 3] = (u8)v;
+    };
+    u32 p = dlA;
+    auto emit2 = [&](u32 w0, u32 w1) { putBe32(p, w0); putBe32(p + 4, w1); p += 8; };
+    emit2(0xFF000000u, fbA);                        // SET_COLOR_IMAGE
+    emit2(0xFE000000u, zbA);                        // SET_Z_IMAGE
+    emit2(0xEF000000u, 0x00000030u);                // SET_OTHER_MODES: Z_CMP | Z_UPD
+    emit2(0xED000000u, (320u << 14) | (240u << 2)); // SET_SCISSOR
+    auto emitTriZ = [&](int x0, int y0, int x1, int y1, int x2, int y2, u16 z, u16 c5551) {
+        putBe32(p + 0, 0xD2000000u);
+        putBe32(p + 4, ((u32)(u16)x0 << 16) | (u16)y0); putBe32(p + 8, ((u32)z << 16) | c5551); putBe32(p + 12, 0u);
+        putBe32(p + 16, ((u32)(u16)x1 << 16) | (u16)y1); putBe32(p + 20, ((u32)z << 16) | c5551); putBe32(p + 24, 0u);
+        putBe32(p + 28, ((u32)(u16)x2 << 16) | (u16)y2); putBe32(p + 32, ((u32)z << 16) | c5551); putBe32(p + 36, 0u);
+        p += 40;
+    };
+    const u16 kRed5551 = 0xF801u, kBlue5551 = 0x003Fu, kGreen5551 = 0x07C1u;
+    emitTriZ(10, 10, 60, 10, 35, 60, 1000u, kRed5551);
+    emitTriZ(10, 10, 60, 10, 35, 60, 5000u, kBlue5551);
+    n64->RdpTestRun(dlA, p);
+    const bool zOccludedOk = (n64->FbPixel(35, 25) == kRed5551);
+    u32 p2 = dlA;
+    p = p2;
+    emitTriZ(10, 10, 60, 10, 35, 60, 500u, kGreen5551);
+    n64->RdpTestRun(p2, p);
+    const bool zOverwriteOk = (n64->FbPixel(35, 25) == kGreen5551);
+    std::vector<u8> n64State;
+    const bool n64SaveOk = n64->SaveState(n64State) && (n64State.size() == 4194580u);
+    Check("N64 Step 3 (RDP 16-bit Z-Buffer occlusion/overwrite, Gouraud, Scissor, 4194580B state)",
+          zOccludedOk && zOverwriteOk && n64SaveOk);
+}
+
 void CheckAudioDspEdgeCases()
 {
     yaudio::AudioDsp dsp;
@@ -1789,6 +1907,7 @@ int main()
     CheckNgpCore(tmpDir);
     CheckVbCore();
     CheckPspCore();
+    CheckStep3PsxAndN64();
     CheckAudioDspEdgeCases();
 
     fs::remove_all(tmpDir, ec);

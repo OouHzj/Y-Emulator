@@ -74,6 +74,14 @@ struct Psx {
     static void MemCardClearDirty();
     static void MemCardExport(std::vector<u8>& out);
     static bool MemCardImport(const std::vector<u8>& in);
+    // Step 3: DualShock 模拟摇杆（0x73 模式）与 MDEC 视频解码器静态扩展接口（零 struct Psx 改动）
+    static void SetDualShockMode(bool enable);
+    static bool GetDualShockMode();
+    static void SetAnalogSticks(u8 lx, u8 ly, u8 rx, u8 ry);
+    static u32  MdecReadData();
+    static u32  MdecReadStat();
+    static void MdecWriteCmd(u32 v);
+    static void MdecWriteCtrl(u32 v);
     struct Timer { u32 counter = 0, mode = 0, target = 0; };
     Timer timers[3];
     u32 exceptions = 0;          // 已进入的异常次数（可观测）

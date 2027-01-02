@@ -32,6 +32,12 @@ struct N64ExtHw {
     uint32_t dpStatus = 0;
     uint32_t siDramAddr = 0, siStatus = 0;
     uint8_t  pifRam[64] = {};
+    // Step 3: RDP 深度缓冲 / 裁剪 / 3D 颜色状态（静态扩展，保持 N64Core SaveState 4,194,580 B 零改动）
+    uint32_t zBufAddr = 0;
+    bool     zCompareEn = false;
+    bool     zUpdateEn = false;
+    int      scisX0 = 0, scisY0 = 0, scisX1 = 320, scisY1 = 240;
+    uint32_t envColor = 0xFFFFFFFFu, fogColor = 0u;
 
     void Clear() {
         realRomBoot = false;
@@ -49,6 +55,9 @@ struct N64ExtHw {
         dpStatus = 0;
         siDramAddr = siStatus = 0;
         memset(pifRam, 0, sizeof(pifRam));
+        zBufAddr = 0; zCompareEn = false; zUpdateEn = false;
+        scisX0 = 0; scisY0 = 0; scisX1 = 320; scisY1 = 240;
+        envColor = 0xFFFFFFFFu; fogColor = 0u;
         cp0[15] = 0x00000B22u;   // VR4300 PRId
         cp0[16] = 0x7006E463u;   // VR4300 Config
     }
@@ -1328,10 +1337,10 @@ void N64Core::RdpTri(int x0, int y0, int x1, int y1, int x2, int y2, uint32_t c)
     if (area == 0) return;
     if (area < 0) { std::swap(x1, x2); std::swap(y1, y2); }   // 统一成同一缠绕
 
-    const int minX = std::max(0, std::min(x0, std::min(x1, x2)));
-    const int maxX = std::min((int)kScreenW - 1, std::max(x0, std::max(x1, x2)));
-    const int minY = std::max(0, std::min(y0, std::min(y1, y2)));
-    const int maxY = std::min((int)kScreenH - 1, std::max(y0, std::max(y1, y2)));
+    const int minX = std::max(s_hw.scisX0, std::min(x0, std::min(x1, x2)));
+    const int maxX = std::min(std::min((int)kScreenW - 1, s_hw.scisX1 - 1), std::max(x0, std::max(x1, x2)));
+    const int minY = std::max(s_hw.scisY0, std::min(y0, std::min(y1, y2)));
+    const int maxY = std::min(std::min((int)kScreenH - 1, s_hw.scisY1 - 1), std::max(y0, std::max(y1, y2)));
 
     // 边界函数：采样点 = 像素中心 (x+0.5, y+0.5)，两边同乘 2 保持整数
     auto edge = [](int ax, int ay, int bx, int by, int px, int py) -> long long {
@@ -1432,6 +1441,130 @@ void N64Core::RdpProcess()
             fbAddr_ = w1 & 0x00FFFFFFu;
             p += 8;
             break;
+        case 0xFE:                        // SET_Z_IMAGE (16-bit 硬件 Z-Buffer 基址)
+            s_hw.zBufAddr = w1 & 0x00FFFFFFu;
+            p += 8;
+            break;
+        case 0xFD: {                      // SET_TEX_IMAGE (fmt[23:21], size[20:19], width[9:0]+1, addr=w1)
+            const uint32_t fmt = (w0 >> 21) & 7u;
+            const uint32_t siz = (w0 >> 19) & 3u;
+            texAddr_ = w1 & 0x00FFFFFFu;
+            texW_ = (int)(w0 & 0x3FFu) + 1;
+            if (fmt == 2u) texFmt_ = (siz == 0u) ? 1 : 2; // CI4 / CI8
+            else texFmt_ = 0;                              // RGBA5551
+            p += 8;
+            break; }
+        case 0xF8:                        // SET_FOG_COLOR
+            s_hw.fogColor = w1;
+            p += 8;
+            break;
+        case 0xFB:                        // SET_ENV_COLOR
+            s_hw.envColor = w1;
+            p += 8;
+            break;
+        case 0xED: {                      // SET_SCISSOR (10.2 定点坐标)
+            s_hw.scisX0 = std::clamp((int)((w0 >> 14) & 0x3FFu), 0, (int)kScreenW);
+            s_hw.scisY0 = std::clamp((int)((w0 >> 2) & 0x3FFu), 0, (int)kScreenH);
+            s_hw.scisX1 = std::clamp((int)((w1 >> 14) & 0x3FFu), 0, (int)kScreenW);
+            s_hw.scisY1 = std::clamp((int)((w1 >> 2) & 0x3FFu), 0, (int)kScreenH);
+            p += 8;
+            break; }
+        case 0xF5:                        // SET_TILE (记录无误)
+        case 0xF2:                        // SET_TILE_SIZE
+        case 0xF3:                        // LOAD_BLOCK
+        case 0xF4:                        // LOAD_TILE
+            p += 8;
+            break;
+        case 0xF0:                        // LOAD_TLUT
+            tlutAddr_ = texAddr_;
+            p += 8;
+            break;
+        case 0xD2: {                      // Step 3: 3D Gouraud + 16-bit Z-Buffer + 纹理三角形（10 字：3 顶点 × (xy, z_c5551, uv)）
+            // 布局：w0=[0xD2, flags(bit0=texEn)], w1=v0.xy, w2=v0.z16<<16|c0, w3=v0.uv,
+            //       w4=v1.xy, w5=v1.z16<<16|c1, w6=v1.uv, w7=v2.xy, w8=v2.z16<<16|c2, w9=v2.uv
+            const bool texEn = (w0 & 1u) != 0u;
+            const uint32_t w2 = Rd32(0x80000000u | (p + 8));
+            const uint32_t w3 = Rd32(0x80000000u | (p + 12));
+            const uint32_t w4 = Rd32(0x80000000u | (p + 16));
+            const uint32_t w5 = Rd32(0x80000000u | (p + 20));
+            const uint32_t w6 = Rd32(0x80000000u | (p + 24));
+            const uint32_t w7 = Rd32(0x80000000u | (p + 28));
+            const uint32_t w8 = Rd32(0x80000000u | (p + 32));
+            const uint32_t w9 = Rd32(0x80000000u | (p + 36));
+            struct V3 { float x, y, z, r, g, b, u, v; };
+            auto unpackV = [](uint32_t xy, uint32_t zc, uint32_t uv) -> V3 {
+                const uint16_t c = (uint16_t)(zc & 0xFFFFu);
+                return { (float)(int16_t)(xy >> 16), (float)(int16_t)(xy & 0xFFFFu),
+                         (float)((zc >> 16) & 0xFFFFu),
+                         (float)((c >> 11) & 31u), (float)((c >> 6) & 31u), (float)((c >> 1) & 31u),
+                         (float)(int16_t)(uv >> 16), (float)(int16_t)(uv & 0xFFFFu) };
+            };
+            V3 v0 = unpackV(w1, w2, w3), v1 = unpackV(w4, w5, w6), v2 = unpackV(w7, w8, w9);
+            const float area = (v1.x - v0.x) * (v2.y - v0.y) - (v1.y - v0.y) * (v2.x - v0.x);
+            if (std::fabs(area) >= 0.001f) {
+                const float invA = 1.0f / area;
+                const int xMin = std::max(s_hw.scisX0, (int)std::floor(std::min({ v0.x, v1.x, v2.x })));
+                const int xMax = std::min(std::min((int)kScreenW - 1, s_hw.scisX1 - 1), (int)std::ceil(std::max({ v0.x, v1.x, v2.x })));
+                const int yMin = std::max(s_hw.scisY0, (int)std::floor(std::min({ v0.y, v1.y, v2.y })));
+                const int yMax = std::min(std::min((int)kScreenH - 1, s_hw.scisY1 - 1), (int)std::ceil(std::max({ v0.y, v1.y, v2.y })));
+                const uint32_t fbBase = SegOff(fbAddr_);
+                const uint32_t zBase  = SegOff(s_hw.zBufAddr);
+                const uint32_t tBase  = SegOff(texAddr_);
+                for (int y = yMin; y <= yMax; ++y) {
+                    const float py = (float)y + 0.5f;
+                    for (int x = xMin; x <= xMax; ++x) {
+                        const float px = (float)x + 0.5f;
+                        const float b0 = ((v1.x - px) * (v2.y - py) - (v1.y - py) * (v2.x - px)) * invA;
+                        const float b1 = ((v2.x - px) * (v0.y - py) - (v2.y - py) * (v0.x - px)) * invA;
+                        const float b2 = 1.0f - b0 - b1;
+                        if (b0 < -0.0001f || b1 < -0.0001f || b2 < -0.0001f) continue;
+                        const uint16_t z16 = (uint16_t)std::clamp((int)(v0.z * b0 + v1.z * b1 + v2.z * b2), 0, 65535);
+                        if (s_hw.zCompareEn && zBase != 0u) {
+                            const uint32_t zOff = zBase + (uint32_t)(y * (int)kScreenW + x) * 2u;
+                            if (zOff + 1u < rdramSize_) {
+                                const uint16_t curZ = (uint16_t)(((uint16_t)rdram_[zOff] << 8) | rdram_[zOff + 1u]);
+                                if (z16 > curZ) continue;
+                                if (s_hw.zUpdateEn) {
+                                    rdram_[zOff] = (u8)(z16 >> 8);
+                                    rdram_[zOff + 1u] = (u8)z16;
+                                }
+                            }
+                        }
+                        int r = std::clamp((int)(v0.r * b0 + v1.r * b1 + v2.r * b2 + 0.5f), 0, 31);
+                        int g = std::clamp((int)(v0.g * b0 + v1.g * b1 + v2.g * b2 + 0.5f), 0, 31);
+                        int b = std::clamp((int)(v0.b * b0 + v1.b * b1 + v2.b * b2 + 0.5f), 0, 31);
+                        uint16_t outC = (uint16_t)((r << 11) | (g << 6) | (b << 1) | 1u);
+                        if (texEn && texW_ > 0) {
+                            const int tu = std::max(0, (int)(v0.u * b0 + v1.u * b1 + v2.u * b2));
+                            const int tv = std::max(0, (int)(v0.v * b0 + v1.v * b1 + v2.v * b2));
+                            uint16_t texel = 0xFFFFu;
+                            if (texFmt_ == 0) {
+                                const uint32_t to = tBase + (uint32_t)(tv * texW_ + tu) * 2u;
+                                if (to + 1u < rdramSize_) texel = (uint16_t)(((uint16_t)rdram_[to] << 8) | rdram_[to + 1u]);
+                            } else if (texFmt_ == 2) {
+                                const uint32_t io = tBase + (uint32_t)(tv * texW_ + tu);
+                                if (io < rdramSize_) {
+                                    const uint32_t to = SegOff(tlutAddr_) + (uint32_t)rdram_[io] * 2u;
+                                    if (to + 1u < rdramSize_) texel = (uint16_t)(((uint16_t)rdram_[to] << 8) | rdram_[to + 1u]);
+                                }
+                            }
+                            if (combMode_ == 1) {
+                                const int tr = (texel >> 11) & 31, tg = (texel >> 6) & 31, tb = (texel >> 1) & 31;
+                                outC = (uint16_t)((((tr * r) / 31) << 11) | (((tg * g) / 31) << 6) | (((tb * b) / 31) << 1) | (texel & 1u));
+                            } else {
+                                outC = texel;
+                            }
+                        }
+                        const uint32_t off = fbBase + (uint32_t)(y * (int)kScreenW + x) * 2u;
+                        if (off + 1u < rdramSize_) {
+                            rdram_[off] = (u8)(outC >> 8);
+                            rdram_[off + 1u] = (u8)outC;
+                        }
+                    }
+                }
+            }
+            p += 40;
+            break; }
         case 0xF7:                        // SET_FILL_COLOR
             fillColor_ = (w1 >> 16) & 0xFFFFu;
             p += 8;
@@ -1497,7 +1630,12 @@ void N64Core::RdpProcess()
             if (w2 != 0) cycle1Count_++;          // 第二周期只计数（不做混色）
             p += 16;
             break; }
-        case 0xE7: case 0xE8: case 0xE9: case 0xEF:   // 同步类，1 个字'
+        case 0xEF:                        // SET_OTHER_MODES (bit4=Z_CMP, bit5=Z_UPD)
+            s_hw.zCompareEn = (w1 & 0x0010u) != 0u;
+            s_hw.zUpdateEn  = (w1 & 0x0020u) != 0u;
+            p += 8;
+            break;
+        case 0xE7: case 0xE8: case 0xE9:  // 同步类，1 个字
             p += 8;
             break;
         default:
