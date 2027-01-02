@@ -204,7 +204,11 @@ typedef uint32 uint64;
 #define RUN_MODE_BERR_AERR_RESET     2 /* stack frame done */
 
 #ifndef NULL
+#ifdef __cplusplus
+#define NULL nullptr
+#else
 #define NULL ((void*)0)
+#endif
 #endif
 
 /* ======================================================================== */
