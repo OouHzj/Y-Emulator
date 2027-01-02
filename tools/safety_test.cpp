@@ -23,6 +23,7 @@
 #include "core/psx_cd.h"
 #include "core/psx_spu.h"
 #include "core/n64.h"
+#include "core/retro_hd_pack.h"
 #include "core/psx.h"
 #include "core/psx_cd.h"
 #include "core/psx_gpu.h"
@@ -1712,6 +1713,78 @@ void CheckStep3PsxAndN64()
           zOccludedOk && zOverwriteOk && n64SaveOk);
 }
 
+void CheckStep4RetroHdPack(const fs::path& tmpDir)
+{
+    retrohd::ClearAll();
+    // 1. Default OFF must be zero-overhead no-op returning false
+    std::vector<u16> fb16(16 * 16, 0x001Fu);
+    std::vector<u16> hd32(32 * 32, 0x0000u);
+    const bool offNoop = !retrohd::ApplyTiledFrame("gba", fb16.data(), 16, 16, 2, hd32.data());
+
+    // 2. Live GBA & SFC tile dump + exact content hash + H-flip match + .yhdp binary pack roundtrip
+    u16 sampleTile[64] = {};
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x)
+            sampleTile[y * 8 + x] = (u16)((x < 4) ? 0xF800u : 0x07E0u); // asymmetric left-red / right-green
+    const u64 tileHash = retrohd::HashTile8x8(sampleTile, false, false);
+    // Write a valid .yhdp v1 file with 1 tile (scale=2 -> 16x16 RGBA, vivid blue 0x001F with opaque alpha)
+    const fs::path packPath = tmpDir / "test_gba.yhdp";
+    std::vector<u8> packBytes;
+    auto put32 = [&](u32 v) {
+        packBytes.push_back((u8)v); packBytes.push_back((u8)(v >> 8));
+        packBytes.push_back((u8)(v >> 16)); packBytes.push_back((u8)(v >> 24));
+    };
+    auto put64 = [&](u64 v) { put32((u32)v); put32((u32)(v >> 32)); };
+    packBytes.insert(packBytes.end(), { 'Y', 'H', 'D', 'P' });
+    put32(1u); put32(2u); put32(1u); // ver=1, scale=2, count=1
+    put64(tileHash);
+    packBytes.insert(packBytes.end(), { 0u, 0u, 0u, 0u });
+    for (int i = 0; i < 16 * 16; ++i) packBytes.insert(packBytes.end(), { 0u, 0u, 255u, 255u }); // pure blue
+    WriteBytes(packPath, packBytes);
+
+    const int loaded = yeng::LoadRetroHdPack("gba", packPath.string());
+    // Place original tile at (0,0) and horizontally flipped tile at (8,0) inside 16x16 frame
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            fb16[y * 16 + x] = sampleTile[y * 8 + x];
+            fb16[y * 16 + 8 + x] = sampleTile[y * 8 + (7 - x)];
+        }
+    }
+    int matched = 0;
+    const bool applied = yeng::ApplyRetroHdFrame("gba", fb16.data(), 16, 16, 2, hd32.data(), &matched);
+    // Both (0,0) and H-flipped (8,0) must match -> matched == 2, and hd32 pixels become pure blue 0x001F
+    const bool hitOk = (loaded == 1) && applied && (matched == 2) && (hd32[0] == 0x001Fu) && (hd32[16] == 0x001Fu);
+
+    // 3. Verify real GBA & SFC sample frames dump unique tiles cleanly without touching original ROM/FB
+    retrohd::EnableDump("sfc", true);
+    bool sfcDumpOk = false;
+    if (fs::exists("samples/sfc-demo.sfc")) {
+        std::string err;
+        if (yeng::Load("sfc", "samples/sfc-demo.sfc", err) == 0) {
+            yeng::RunFrames(4);
+            int sw = 0, sh = 0;
+            const u16* sfb = yeng::Screen(0, sw, sh);
+            if (sfb && sw > 0 && sh > 0) {
+                std::vector<u16> sfcHd((size_t)(sw * 2) * (size_t)(sh * 2), 0u);
+                retrohd::ApplyTiledFrame("sfc", sfb, sw, sh, 2, sfcHd.data());
+                sfcDumpOk = (retrohd::GetDumpedTileCount() > 0) && retrohd::WriteDumpCatalog(tmpDir.string());
+            }
+            yeng::Unload();
+        }
+    } else {
+        sfcDumpOk = true;
+    }
+
+    // 4. Truncated/corrupt .yhdp must be rejected cleanly
+    const fs::path badPack = tmpDir / "corrupt.yhdp";
+    WriteBytes(badPack, { 'Y', 'H', 'D', 'P', 1, 0, 0, 0, 2, 0, 0, 0, 5, 0, 0, 0, 0xAA, 0xBB });
+    const bool corruptRej = (yeng::LoadRetroHdPack("gba", badPack.string()) < 0);
+    retrohd::ClearAll();
+
+    Check("Step 4 Retro HD Pack (non-invasive 8x8 FNV-64 + H-flip match, SFC dump, corrupt .yhdp reject)",
+          offNoop && hitOk && sfcDumpOk && corruptRej);
+}
+
 void CheckAudioDspEdgeCases()
 {
     yaudio::AudioDsp dsp;
@@ -1908,6 +1981,7 @@ int main()
     CheckVbCore();
     CheckPspCore();
     CheckStep3PsxAndN64();
+    CheckStep4RetroHdPack(tmpDir);
     CheckAudioDspEdgeCases();
 
     fs::remove_all(tmpDir, ec);

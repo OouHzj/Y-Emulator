@@ -36,6 +36,7 @@
 #define YCORE_HAVE_SDL2 1
 #include "core/psx_gpu.h"
 #include "core/retro_hd.h"
+#include "core/retro_hd_pack.h"
 #include <SDL2/SDL.h>
 #endif
 
@@ -215,10 +216,16 @@ struct ScreenTex {
                 }
             }
         } else if (pitch == rowBytes) {
-            yhd::Upscale565(fb, nw, nh, effScale, static_cast<uint16_t*>(pixels));
+            const char* cn = yeng::CoreName();
+            if (!retrohd::ApplyTiledFrame(cn, fb, nw, nh, effScale, static_cast<uint16_t*>(pixels))) {
+                yhd::Upscale565(fb, nw, nh, effScale, static_cast<uint16_t*>(pixels));
+            }
         } else {
             scratch.resize((size_t)tw * (size_t)th);
-            yhd::Upscale565(fb, nw, nh, effScale, scratch.data());
+            const char* cn = yeng::CoreName();
+            if (!retrohd::ApplyTiledFrame(cn, fb, nw, nh, effScale, scratch.data())) {
+                yhd::Upscale565(fb, nw, nh, effScale, scratch.data());
+            }
             auto* dstBytes = static_cast<uint8_t*>(pixels);
             for (int y = 0; y < th; ++y) {
                 std::memcpy(dstBytes + (size_t)y * (size_t)pitch,
@@ -308,7 +315,7 @@ void PrintUsage()
         "Usage:\n"
         "  ycore-sdl [--core <id>] [--rom] <file(.nds/.gba/.gb/.nes/.sfc/.md/.zip/.7z/...)>\n"
         "            [--hd-scale <1..6>] [--hd-dir <dir>] [--layout vertical|horizontal]\n"
-        "            [--retro-hd <1..4>] [--lcd-color] [--integer-scale]\n"
+        "            [--retro-hd <1..4>] [--retro-pack <file.yhdp>] [--lcd-color] [--integer-scale]\n"
         "            [--psx-scale <1|2>] [--psx-aa] [--vb-palette <0|1|2>] [--fullscreen] [--no-audio]\n"
         "\nHotkeys:\n"
         "  Arrows/W/D: D-Pad   X/Z/S/A: A/B/X/Y   Q/E: L/R   Enter/RShift: Start/Select\n"
@@ -326,6 +333,7 @@ int main(int argc, char** argv)
     std::string romArg;
     std::string coreArg;
     std::string hdDir = "nds-hd";
+    std::string retroPackPath;
     int hdScale = 1;
     int retroHd = 1;
     int psxScale = 1;
@@ -345,6 +353,7 @@ int main(int argc, char** argv)
         if (a == "--hd-dir" && i + 1 < argc) { hdDir = argv[++i]; continue; }
         if (a == "--hd-scale" && i + 1 < argc) { hdScale = std::atoi(argv[++i]); continue; }
         if (a == "--retro-hd" && i + 1 < argc) { retroHd = std::clamp(std::atoi(argv[++i]), 1, 4); continue; }
+        if (a == "--retro-pack" && i + 1 < argc) { retroPackPath = argv[++i]; continue; }
         if (a == "--lcd-color") { lcdColor = true; continue; }
         if (a == "--integer-scale") { integerScale = true; continue; }
         if (a == "--psx-scale" && i + 1 < argc) { psxScale = (std::atoi(argv[++i]) == 2) ? 2 : 1; continue; }
@@ -397,6 +406,10 @@ int main(int argc, char** argv)
     }
     if (vbPalette != 0) {
         yeng::SetVbPaletteMode(vbPalette);
+    }
+    if (!retroPackPath.empty()) {
+        const int nTiles = yeng::LoadRetroHdPack(core, retroPackPath);
+        if (nTiles > 0 && retroHd <= 1) retroHd = std::clamp(retrohd::PackScale(core.c_str()), 2, 4);
     }
 
     // Enable ring-buffer rewind (~9 seconds at 60 fps, 64 MiB max).

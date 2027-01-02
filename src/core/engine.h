@@ -126,6 +126,12 @@ int  GetPsxGpuScale();
 // Virtual Boy 双目 3D 配色模式（0=经典红黑, 1=红青 3D 立体, 2=护眼灰度）
 void SetVbPaletteMode(int mode);
 int  GetVbPaletteMode();
+// 跨平台非侵入式外置高清贴图包（GBA / SFC / PS1 等 .yhdp，零修改原 ROM 与存档）
+int  LoadRetroHdPack(const std::string& coreId, const std::string& yhdpPath);
+void ClearRetroHdPacks();
+int  RetroHdPackTileCount(const char* coreId);
+bool ApplyRetroHdFrame(const char* coreId, const uint16_t* baseFb, int w, int h,
+                       int scale, uint16_t* dstHd, int* outMatched = nullptr);
 
 // R1842: 跨 16 核游戏内实时内存搜索器与每帧锁定冻结门面
 void MemSearchReset();

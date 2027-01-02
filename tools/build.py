@@ -73,6 +73,7 @@ SOURCES = [
     "src/core/nds.cpp",
     "src/core/nds_boot.cpp",
     "src/core/nds_hd.cpp",
+    "src/core/retro_hd_pack.cpp",
     "src/core/nds_swi.cpp",
     "src/core/nds_hw3d.cpp",
     "src/core/cheat.cpp",

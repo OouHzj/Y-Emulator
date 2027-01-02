@@ -2,6 +2,7 @@
 #include "engine.h"
 #include "psx_gpu.h"
 #include "vb.h"
+#include "retro_hd_pack.h"
 #include "rewind.h"
 #include "library.h"
 #include "cheat.h"
@@ -307,6 +308,15 @@ void SetPsxGpuScale(int scale) { PsxSetGpuScale(scale); }
 int  GetPsxGpuScale() { return PsxGetGpuScale(); }
 void SetVbPaletteMode(int mode) { VbSetPaletteMode(mode); }
 int  GetVbPaletteMode() { return VbGetPaletteMode(); }
+int  LoadRetroHdPack(const std::string& coreId, const std::string& yhdpPath) {
+    return retrohd::LoadPackFile(coreId, yhdpPath);
+}
+void ClearRetroHdPacks() { retrohd::ClearAll(); }
+int  RetroHdPackTileCount(const char* coreId) { return retrohd::PackTileCount(coreId); }
+bool ApplyRetroHdFrame(const char* coreId, const uint16_t* baseFb, int w, int h,
+                       int scale, uint16_t* dstHd, int* outMatched) {
+    return retrohd::ApplyTiledFrame(coreId, baseFb, w, h, scale, dstHd, outMatched);
+}
 uint32_t Keys() { return g_keys1; }
 
 const uint16_t* Screen(int which, int& w, int& h)
