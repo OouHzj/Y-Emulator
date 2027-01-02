@@ -48,12 +48,40 @@
   - **GB / GBC**：零拷贝 `MapRomBank` 指针缓存（彻底消除《牧场物语 GBC 2/3》高频切 bank 的 16 KB `memcpy`）、`GbApu::TickFast` 内联快路径、`RunFrame` 事件对齐 HALT 跳步、瓦片跨度扫描线 PPU、零开销 32K `CGB-001` LCD 色彩校正查表；实测 `hmds-gbtest.gb` 600 帧由 `0.240 ms`（`4165.3 FPS`）降至 **`0.181 ms`（`5517.2 FPS`，+32.5%）**；
   - 验证：`build/hmds.exe` 0 警告、`save_field_probe.py` 未存候选 0、`ycore-safety-test` **PASS 121 / FAIL 0**、19/19 夹具全屏哈希零漂移、`hmds.exe --selfcheck` 14/14（688 断言全绿）。
 
+- **多机种画质与帧率优化 · 第二批（PS1 真 2× 高清 3D + NDS 3D 光栅/合成修复 + ARM/Thumb CPU 与 SPU 提速）**：
+  - **PS1 3D 画质与提速**（`psx_gpu.h/.cpp`、`psx.h/.cpp`、`psx_spu.cpp`、`core_api.cpp`、`engine.h/.cpp`）：
+    - 文件静态双倍分辨率（`640×480`）真 2× 内部 3D 光栅器（`yeng::SetPsxGpuScale(1|2)`），1× 回落 2×2 盒式 SSAA，`struct Gpu` 零新增字段（`SaveFullState` 精确保持 `2,775,704` 字节，`PsxCore::ScreenWidth()` 保持 `320`）；
+    - 32K BGR555→RGB565 查找表、`PsxTexSampler`（CLUT 与纹理窗口外提）、16.16 定点仿射增量与凸扫描线早退（消除每像素 2–5 次 64 位整数除法）、1:1 零除法矩形块拷贝与静态临时缓冲复用；
+    - CPU RAM 优先快速总线、`Psx::RunFrameSteps` 批量推进、SPU 活跃声道预筛与静音快跳及 ADPCM 成对解包。
+  - **NDS 3D 画质与提速**（`nds_hw3d.cpp`、`nds.cpp`）：
+    - `MTX_SCALE`/`MTX_TRANS` 直接列缩放/累加、6 面 Cohen-Sutherland 裁剪、`TexSampler` 外提 + 4/16 色调色板预解包、屏幕空间增量梯度 + Top-Left 填充规则 + 凸行早退 + 纯色快速路径；
+    - 透明通道按需清零与无半透明单趟跳过、位移雾化、内区免边界检查 Edge Marking、W-Buffer `zEps` 修正、定点倒数 `kRecip` 降采样；
+    - 升级 `BuildHiResComposite` 支持 2×–6× 全倍率（`NdsGetScreenHD` 改为 `scale3d >= 2` 直传 3× 硬件 3D，修复 4×–6× 下 3D 回退 1× 模糊的问题），并消除 2D 前景 UI 暗边及冗余缓冲复制。
+  - **ARM / Thumb 解释器与 NDS SPU 通用提速**（`cpu.h`、`cpu_arm.inc`、`cpu_thumb.inc`、`nds.h`、`nds.cpp`）：
+    - 抽离 `CPU::Run` 调试冷路径（消除常规路径 `char buf[400]` 栈帧与循环内分支）、32 字节无分支条件码查找表 `kCondLut`、无分支 `SetNZ`/`AddWithCarry`/`SubWithCarry`、`ExecARM` 热/冷拆分与 `__builtin_clz`/`__builtin_ctz`、Thumb 32 路稠密跳转表与 `ctz` 块传送、NDS 无活动定时器时字面 `B .`（`0xEAFFFFFE` / `0xE7FE`）零误差整块跳过、NDS `SpuMix` 活跃声道掩码早退。
+- **多机种画质与帧率优化 · 第三批（跨平台 `retro_hd.h`、Win64 单屏原生比例高清、Android 9-tap xBR / Ping-Pong / UI、Linux SDL2）**：
+  - **共享整数倍高清与融合色彩查表**（`src/core/retro_hd.h`）：抽离头文件实现 `yhd::Upscale565`（2×–6× 边缘自适应，保护 1px 字体笔画与 90° 直角）与 `yhd::Rgb565ToXrgbLut`（单表融合亮度/对比度/饱和度/AGB-001/CGB-001 校色）。
+  - **Win64 桌面端**（`src/ui/display.h/.cpp`、`src/main.cpp`）：新增 `DisplayBlitRgb565Direct` 与 `HdRetroView()` 单屏原生比例高清直出（告别 GBA/GBC/SFC/PS1 走 512×768 竖屏黑边，支持 PS1 `640×480` 2× 原生呈现），接入 `timeBeginPeriod(1)` + QPC 60 Hz 节拍与 `Ctrl+H`（高清 1–4×）/ `Ctrl+G`（LCD 校色）/ `Ctrl+P`（PS1 2×）热键。
+  - **Android OpenGL ES 与前端 UI**（`android_src/jni/gl_renderer.h/.cpp`、`ycore_jni.cpp`、`YActivity.java`、`DisplayOptionsHelper.java`、`I18nCatalog.java`）：
+    - 分模式特化着色器程序 `progs_[8]`、模式 6 升级为真 9-tap 3×3 xBR（含 1px 字体保护）、正交 `uLcdColor`（多项式 Gamma 零 `pow()`）、Ping-Pong 双纹理 `tex_[2][2]` 消除上传管线停顿；
+    - 接入 `nativeSetLcdColor`（走 CPU 0 开销 32K 单源 LUT 避免重复校色）与 `nativeSetPsxScale`、非插值核 120 Hz 跳过奇数拍重复上传、`clock_nanosleep(CLOCK_MONOTONIC)` 精密帧节拍；
+    - 补齐 `PREF_TABLE` 持久化键值（`"gpu.lcdColor"` / `"gpu.psxScale"`）、显示选项面板切换控件与 7 组中英双语词条。
+  - **Linux / macOS SDL2 桌面端**（`src/platform/sdl_main.cpp`）：新增 `--retro-hd 1..4`、`--lcd-color`、`--integer-scale`、`--psx-scale 1|2`、`--psx-aa` 与 `F3/F4/F8/F10` 热键，切换为 `SDL_TEXTUREACCESS_STREAMING` + `SDL_LockTexture` 与 `SDL_GetPerformanceCounter` 60 Hz 精密节拍。
+  - **回归扩展**（`tools/safety_test.cpp`）：扩展至 **PASS 124 / FAIL 0**（覆盖 PS1 真 2× 渲染/SSAA/`2,775,704` B 存档契约、NDS 4×/6× 3D 高清透传、`yhd::Upscale565` & `Rgb565ToXrgbLut`）。
+
+### 同条件前后实测对比（Windows 11 x64 · MSYS2 UCRT64 GCC 16.2.0 · 中位数 / 3 轮）
+
+| 核心 | 测试夹具（帧数） | 基线 `1c2e401` 平均帧时 / FPS | 优化后平均帧时 / FPS | 帧率变化 | 说明 |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| **GBA** | `gba/hmds-demo.gba` (600) | `2.107 ms` / `474.7` | **`1.504 ms` / `664.7`** | **+40.0%** | 纯 CPU+PPU+音频实算（无空转跳步） |
+| **SFC** | `gba/hmds-sfcdemo.bin` (600) | `0.824 ms` / `1213.3` | **`0.441 ms` / `2266.6`** | **+86.8%** | 瓦片跨度 PPU + 零除法总线 + SPC700/SDSP |
+| **GB** | `gba/hmds-gbtest.gb` (600) | `0.240 ms` / `4165.3` | **`0.176 ms` / `5691.3`** | **+36.6%** | 零拷贝 Bank 缓存 + 内联 APU + HALT 跳步 |
+| **NDS** | `samples/nds-2d-layers.nds` (300) | `6.259 ms` / `159.8` | **`0.314 ms` / `3189.4`** | *见备注* | 含无定时器字面 `B .` 零误差跳步；真实商业 3D/2D 负载受益于 ARM/Thumb/3D/SPU 优化，不按此空转倍率外推 |
+
+- **全量回归状态**：`build/hmds.exe` 115/115 源 0 警告、`ctest` 5/5（0.33s）、`save_field_probe.py` 未存候选 `0`、`ci_report.py` **6/6 PASS**（`ycore-safety-test` **124/124**、19/19 全屏哈希逐位一致、`--selfcheck` 14/14 / 688 断言、`nds_hd_check.py` 6/6 且耗时由 `6.20s` 降至 `2.96s`）、`--display-exam` 187/187、`--stats-exam` 45/45、`--keymap-exam` 46/46、`--i18n-exam` 12/12、`--psx-save-test` `2,775,704` B、`--nds-exam` 34/34、`--gba-exam` 20/20、`--nds-3d-exam` 213/213（仅 1 项外部缺失 `samples/nds-3d-cmd.bin` 跳过）、`--android-bridge-exam` 575 PASS（仅既有非公开文档/3x 项 2 项未变）。
+
 ### 进行中
-- **多机种画质与帧率双优化 · 第二批（PS1 真 2× 高清 3D + PS1/NDS 3D/CPU/2D 提速）**：
-  - **PS1**：消除每像素 2–5 次 64 位整数除法、4bpp CLUT 预解码、RAM 优先总线、活跃声道批混音 + 真 2×（`640×480`）内部分辨率 3D 光栅化；
-  - **NDS**：3D 增量梯度/遮罩直出合成/3×→4–6× 3D 透传/消除 2D 前景 UI 暗边/Top-Left 填充、扫描线脏区合并、ARM/Thumb 跳表译码；
-  - **GBA / SFC / GBC**：SFC 图层优先瓦片跨度渲染与零除法总线、GBA 定时器内联与瓦片跨度 PPU、GB 零拷贝切 bank 与内联 APU/定时器 + 零开销 32K GBA/GBC LCD 色彩校正查表；
-  - **跨平台显示与着色器**：抽离 `src/core/retro_hd.h`、Win64 单屏原生比例高清直出（告别 512×768 竖屏黑边）+ 64K 融合 LUT + QPC 帧节拍、Android 9-tap xBR GLSL + 正交 LCD 色彩校正 + 分模式 Shader + Ping-Pong 双纹理 + 消除非插值核 120Hz 双倍上传、Linux SDL2 高清热键与 `SDL_LockTexture`。
+- 推送上述批次至 `origin/main` 并确认 4 路 GitHub Actions CI（Linux 真 SDL2、Linux ASan+UBSan、Windows MinGW-w64、Android 3-ABI NDK）全部通过。
 
 ---
 

@@ -14,7 +14,9 @@
 #include "core/nds.h"
 #include "core/nds_hw3d.h"
 #include "core/psx.h"
+#include "core/psx_gpu.h"
 #include "core/psx_spu.h"
+#include "core/retro_hd.h"
 #include "core/rewind.h"
 #include "core/rms.h"
 #include "core/zipfile.h"
@@ -1003,6 +1005,90 @@ void CheckColorLutAndBankCache()
           b5 == 0x5Eu && b7 == 0x9Au && saved && loaded && b5Restored == 0x5Eu);
 }
 
+void CheckPsx2xNdsHdAndRetroHd()
+{
+    // 1. PS1 true 2x (640x480) 3D rasterization + exact 2,775,704 B SaveFullState + 1x SSAA sync
+    g_psx.Reset();
+    g_gpu.Reset();
+    yeng::SetPsxGpuScale(2);
+    g_gpu.Clear(0x000000u);
+    // Draw a Gouraud quad (0x38) spanning (40,40)-(120,40)-(40,120)-(120,120)
+    const u32 gq[8] = {
+        0x380000FFu, (40u << 16) | 40u,
+        0x0000FF00u, (40u << 16) | 120u,
+        0x00FF0000u, (120u << 16) | 40u,
+        0x00FFFFFFu, (120u << 16) | 120u
+    };
+    for (u32 w : gq) g_gpu.Gp0(w);
+    int hw = 0, hh = 0;
+    const u16* hiFb = PsxGetHiResFb(hw, hh);
+    int hiLit = 0;
+    if (hiFb && hw == 640 && hh == 480) {
+        for (int i = 0; i < 640 * 480; ++i) if (hiFb[i] != 0u) ++hiLit;
+    }
+    std::vector<u8> fullSt;
+    const size_t fullSz = g_psx.SaveFullState(fullSt);
+    int loLit = 0;
+    for (int i = 0; i < 320 * 240; ++i) if (g_gpu.fb[i] != 0u) ++loLit;
+    yeng::SetPsxGpuScale(1);
+    Check("PS1 true 2x (640x480) Gouraud rasterizer draws crisp hi-res frame and keeps exact SaveFullState size",
+          hw == 640 && hh == 480 && hiLit > 15000 &&
+          fullSz == 2775704u && loLit > 3500);
+
+    // 2. NDS 4x & 6x HD composite retains 3x hardware 3D geometry (fixing scale3d == scale2d drop)
+    nds3d::Reset();
+    NdsSetHdScale(4);
+    nds3d::WriteRenderReg(0x060u, 0x0000u, 2);
+    nds3d::WriteRenderReg(0x350u, 0x00000000u, 4); // transparent clear color
+    nds3d::WriteGe(0x580u, (0u) | (0u << 8) | (255u << 16) | (191u << 24), 4);
+    nds3d::WriteGe(0x4A4u, 0x001F00C0u, 4);        // opaque, both faces, alpha=31
+    nds3d::WriteGe(0x480u, 0x001Fu, 4);            // bright red
+    nds3d::WriteGe(0x500u, 0u, 4);                 // triangles
+    nds3d::WriteGe(0x48Cu, (u32)(u16)(-2048) | ((u32)(u16)(-2048) << 16), 4);
+    nds3d::WriteGe(0x48Cu, 0u, 4);
+    nds3d::WriteGe(0x48Cu, (u32)(u16)(2048)  | ((u32)(u16)(-2048) << 16), 4);
+    nds3d::WriteGe(0x48Cu, 0u, 4);
+    nds3d::WriteGe(0x48Cu, (u32)(u16)(0)     | ((u32)(u16)(2048)  << 16), 4);
+    nds3d::WriteGe(0x48Cu, 0u, 4);
+    nds3d::WriteGe(0x504u, 0u, 4);
+    nds3d::WriteGe(0x540u, 0u, 4);
+    nds3d::OnVBlank(g_nds);
+    int h3w = 0, h3h = 0, h3s = 1;
+    const bool has3x = nds3d::HasHiResFrame(h3w, h3h, h3s);
+    std::vector<u16> base2d(256u * 192u, 0x001Fu); // blue 2D backdrop
+    std::vector<u16> out4x((size_t)(256 * 4) * (192 * 4), 0u);
+    std::vector<u16> out6x((size_t)(256 * 6) * (192 * 6), 0u);
+    nds3d::BuildHiResComposite(base2d.data(), out4x.data(), 4);
+    nds3d::BuildHiResComposite(base2d.data(), out6x.data(), 6);
+    int red4 = 0, red6 = 0;
+    for (u16 px : out4x) if (px == 0xF800u) ++red4;
+    for (u16 px : out6x) if (px == 0xF800u) ++red6;
+    NdsSetHdScale(1);
+    Check("NDS 4x/6x HD BuildHiResComposite projects 3x hardware 3D geometry cleanly",
+          has3x && h3s == 3 && red4 > 20000 && red6 > 45000);
+
+    // 3. Cross-platform yhd::Upscale565 & yhd::Rgb565ToXrgbLut (src/core/retro_hd.h)
+    std::vector<u16> src16(16 * 16, 0x001Fu);
+    for (int i = 0; i < 16; ++i) src16[i * 16 + i] = 0xF800u; // diagonal red stripe
+    bool hdOk = true;
+    for (int sc : { 1, 2, 3, 4 }) {
+        std::vector<u16> dst((size_t)(16 * sc) * (16 * sc), 0u);
+        yhd::Upscale565(src16.data(), 16, 16, sc, dst.data());
+        int redCnt = 0, blueCnt = 0;
+        for (u16 p : dst) {
+            if (p == 0xF800u) ++redCnt;
+            else if (p == 0x001Fu) ++blueCnt;
+        }
+        if (redCnt < 16 * sc || blueCnt < 100 * sc * sc) hdOk = false;
+    }
+    yhd::Rgb565ToXrgbLut lut;
+    lut.Build(0, 100, 1, 0);
+    const bool lutOk = (lut[0x0000u] == 0xFF000000u) &&
+                       (lut[0xFFFFu] == 0xFFFFFFFFu) &&
+                       (lut[0x07E0u] != 0xFF00FF00u);
+    Check("retro_hd.h Upscale565 (1x..4x) and Rgb565ToXrgbLut LCD matrix work cleanly", hdOk && lutOk);
+}
+
 void CheckAudioDspEdgeCases()
 {
     yaudio::AudioDsp dsp;
@@ -1193,6 +1279,7 @@ int main()
     CheckNdsHarvestMoonFixes();
     CheckPhase1Reliability(tmpDir);
     CheckColorLutAndBankCache();
+    CheckPsx2xNdsHdAndRetroHd();
     CheckAudioDspEdgeCases();
 
     fs::remove_all(tmpDir, ec);

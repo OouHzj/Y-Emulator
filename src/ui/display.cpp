@@ -1,7 +1,8 @@
 // display.cpp —— 显示设置与缩放实现（★ 第 126 轮）
 //   全部定点整数运算：同一份配置 + 同一张输入 ⇒ 逐像素可复现（考卷据此断言）。
 #include "display.h"
-#include "../core/nds.h"   // kNdsMaxHdScale
+#include "../core/nds.h"      // kNdsMaxHdScale
+#include "../core/retro_hd.h" // yhd::Rgb565ToXrgbLut
 
 #include <cstdio>
 #include <cstdlib>
@@ -1037,4 +1038,269 @@ InputMapInfo DisplayMapInput(int cw, int ch, int wx, int wy, const DisplayConfig
         out.sy = sy;
     }
     return out;
+}
+
+// ============================================================================
+// 直通 RGB565 → XRGB8888 单屏高清呈现：
+//   · 64K 融合查表（亮度/对比/饱和/可选 LCD 色域矩阵），彻底消除逐像素 /100 除法；
+//   · 仅清空黑边区域，绝不重复清写将被覆盖的游戏像素；
+//   · 支持 1:1 直通、行复用最近邻、分离式双线性与 5 邻域锐化，并兼容横线/栅格扫描线。
+// ============================================================================
+void DisplayBlitRgb565Direct(uint32_t* dst, int dstW, int dstH,
+                             const uint16_t* src, int srcW, int srcH,
+                             const DisplayConfig& c, int lcdMode)
+{
+    if (!dst || dstW <= 0 || dstH <= 0) return;
+    if (!src || srcW <= 0 || srcH <= 0) {
+        memset(dst, 0, (size_t)dstW * (size_t)dstH * sizeof(uint32_t));
+        return;
+    }
+
+    int ox = 0, oy = 0, ow = 0, oh = 0;
+    DisplayFitRect(srcW, srcH, dstW, dstH, c, &ox, &oy, &ow, &oh);
+    if (ow <= 0 || oh <= 0) {
+        memset(dst, 0, (size_t)dstW * (size_t)dstH * sizeof(uint32_t));
+        return;
+    }
+
+    const int visX0 = (ox > 0) ? ox : 0;
+    const int visY0 = (oy > 0) ? oy : 0;
+    const int visX1 = (ox + ow < dstW) ? (ox + ow) : dstW;
+    const int visY1 = (oy + oh < dstH) ? (oy + oh) : dstH;
+    const int visW  = visX1 - visX0;
+    const int visH  = visY1 - visY0;
+    if (visW <= 0 || visH <= 0) {
+        memset(dst, 0, (size_t)dstW * (size_t)dstH * sizeof(uint32_t));
+        return;
+    }
+
+    // 仅清黑边（顶带、底带、左右窄条），不触碰即将覆盖的 [visX0..visX1) × [visY0..visY1)
+    if (visY0 > 0) {
+        memset(dst, 0, (size_t)visY0 * (size_t)dstW * sizeof(uint32_t));
+    }
+    if (visY1 < dstH) {
+        memset(dst + (size_t)visY1 * (size_t)dstW, 0,
+               (size_t)(dstH - visY1) * (size_t)dstW * sizeof(uint32_t));
+    }
+    if (visX0 > 0 || visX1 < dstW) {
+        const size_t leftBytes  = (size_t)visX0 * sizeof(uint32_t);
+        const size_t rightBytes = (size_t)(dstW - visX1) * sizeof(uint32_t);
+        for (int y = visY0; y < visY1; ++y) {
+            uint32_t* row = dst + (size_t)y * (size_t)dstW;
+            if (leftBytes)  memset(row, 0, leftBytes);
+            if (rightBytes) memset(row + visX1, 0, rightBytes);
+        }
+    }
+
+    // 缓存融合 64K 查表（仅在参数变化时重建）
+    static yhd::Rgb565ToXrgbLut s_rgb565Lut;
+    const int contrastPct = ClampI(100 + c.contrast, 50, 200);
+    s_rgb565Lut.Ensure(c.brightness, contrastPct, lcdMode, c.saturation);
+    const uint32_t* const lut = s_rgb565Lut.lut;
+
+    const int scan = DisplayScanlineStrength(ClampI(c.scanline, 0, 90));
+    const int scanStyle = (c.scanStyle == 1) ? 1 : 0;
+    const uint8_t* const darkLut = (scan > 0) ? DarkLutFor(scan) : nullptr;
+    auto applyDark = [darkLut](uint32_t px) -> uint32_t {
+        return 0xFF000000u
+             | ((uint32_t)darkLut[(px >> 16) & 0xFFu] << 16)
+             | ((uint32_t)darkLut[(px >> 8)  & 0xFFu] << 8)
+             | (uint32_t)darkLut[px & 0xFFu];
+    };
+
+    // 快路径 A：1:1 无扫描线直通查表
+    if (ow == srcW && oh == srcH && c.filter == 0 && scan == 0) {
+        const int sx0 = visX0 - ox;
+        const int sy0 = visY0 - oy;
+        for (int vy = 0; vy < visH; ++vy) {
+            const uint16_t* srow = src + (size_t)(sy0 + vy) * (size_t)srcW + sx0;
+            uint32_t* drow = dst + (size_t)(visY0 + vy) * (size_t)dstW + visX0;
+            for (int vx = 0; vx < visW; ++vx) {
+                drow[vx] = lut[srow[vx]];
+            }
+        }
+        return;
+    }
+
+    const uint32_t stepX = (uint32_t)(((uint64_t)srcW << 16) / (uint32_t)ow);
+    const uint32_t stepY = (uint32_t)(((uint64_t)srcH << 16) / (uint32_t)oh);
+    const uint32_t fxStart = (uint32_t)((uint64_t)(visX0 - ox) * (uint64_t)stepX);
+    const uint32_t fyStart = (uint32_t)((uint64_t)(visY0 - oy) * (uint64_t)stepY);
+
+    // 快路径 B：最近邻 + 源行复用缓存（同一源行仅查表转换一次，其余直接 memcpy）
+    if (c.filter == 0) {
+        static std::vector<int> colSx;
+        static std::vector<uint8_t> colDark;
+        static std::vector<uint32_t> rowBuf;
+        if ((int)colSx.size() < visW) colSx.resize((size_t)visW);
+        if ((int)rowBuf.size() < visW) rowBuf.resize((size_t)visW);
+        const bool gridDark = (scan > 0 && scanStyle == 1);
+        if (gridDark && (int)colDark.size() < visW) colDark.resize((size_t)visW);
+
+        uint32_t fx = fxStart;
+        for (int vx = 0; vx < visW; ++vx, fx += stepX) {
+            const int x0 = (int)(fx >> 16);
+            colSx[(size_t)vx] = ClampI(x0, 0, srcW - 1);
+            if (gridDark) colDark[(size_t)vx] = (uint8_t)(x0 & 1);
+        }
+
+        const size_t rowBytes = (size_t)visW * sizeof(uint32_t);
+        int lastSyKey = -1;
+        uint32_t fy = fyStart;
+        for (int vy = 0; vy < visH; ++vy, fy += stepY) {
+            const int y0 = (int)(fy >> 16);
+            const int sy = ClampI(y0, 0, srcH - 1);
+            const int darkRow = (scan > 0 && ((y0 & 1) != 0)) ? 1 : 0;
+            const int syKey = (sy << 1) | darkRow;
+            if (syKey != lastSyKey) {
+                lastSyKey = syKey;
+                const uint16_t* srow = src + (size_t)sy * (size_t)srcW;
+                if (scan == 0) {
+                    for (int vx = 0; vx < visW; ++vx) {
+                        rowBuf[(size_t)vx] = lut[srow[colSx[(size_t)vx]]];
+                    }
+                } else if (darkRow) {
+                    for (int vx = 0; vx < visW; ++vx) {
+                        rowBuf[(size_t)vx] = applyDark(lut[srow[colSx[(size_t)vx]]]);
+                    }
+                } else if (gridDark) {
+                    for (int vx = 0; vx < visW; ++vx) {
+                        const uint32_t px = lut[srow[colSx[(size_t)vx]]];
+                        rowBuf[(size_t)vx] = colDark[(size_t)vx] ? applyDark(px) : px;
+                    }
+                } else {
+                    for (int vx = 0; vx < visW; ++vx) {
+                        rowBuf[(size_t)vx] = lut[srow[colSx[(size_t)vx]]];
+                    }
+                }
+            }
+            memcpy(dst + (size_t)(visY0 + vy) * (size_t)dstW + visX0, rowBuf.data(), rowBytes);
+        }
+        return;
+    }
+
+    // 快路径 C：分离式双线性（水平混合行按源行号缓存，直接查表转 32 位）
+    if (c.filter == 1) {
+        static std::vector<int> cxa, cx1, cwx;
+        static std::vector<uint8_t> colDark;
+        if ((int)cxa.size() < visW) {
+            cxa.resize((size_t)visW);
+            cx1.resize((size_t)visW);
+            cwx.resize((size_t)visW);
+        }
+        const bool gridDark = (scan > 0 && scanStyle == 1);
+        if (gridDark && (int)colDark.size() < visW) colDark.resize((size_t)visW);
+
+        uint32_t fx = fxStart;
+        for (int vx = 0; vx < visW; ++vx, fx += stepX) {
+            const int x0 = (int)(fx >> 16);
+            cxa[(size_t)vx] = ClampI(x0, 0, srcW - 1);
+            cx1[(size_t)vx] = ClampI(x0 + 1, 0, srcW - 1);
+            cwx[(size_t)vx] = (int)((fx >> 8) & 0xFFu);
+            if (gridDark) colDark[(size_t)vx] = (uint8_t)(x0 & 1);
+        }
+
+        static std::vector<uint32_t> hrow[2];
+        int hrowIdx[2] = { -1, -1 };
+        for (int i = 0; i < 2; ++i) {
+            if ((int)hrow[i].size() < visW) hrow[i].resize((size_t)visW);
+        }
+        auto hblend = [&](int srcRow, int slot) {
+            if (hrowIdx[slot] == srcRow) return;
+            const uint16_t* r = src + (size_t)srcRow * (size_t)srcW;
+            uint32_t* out = hrow[slot].data();
+            for (int vx = 0; vx < visW; ++vx) {
+                out[vx] = 0xFF000000u | Lerp(lut[r[cxa[(size_t)vx]]], lut[r[cx1[(size_t)vx]]], cwx[(size_t)vx]);
+            }
+            hrowIdx[slot] = srcRow;
+        };
+
+        uint32_t fy = fyStart;
+        for (int vy = 0; vy < visH; ++vy, fy += stepY) {
+            const int y0 = (int)(fy >> 16);
+            const int ya = ClampI(y0, 0, srcH - 1);
+            const int y1 = ClampI(y0 + 1, 0, srcH - 1);
+            const int wy = (int)((fy >> 8) & 0xFFu);
+            const bool darkRow = (scan > 0) && ((y0 & 1) != 0);
+            uint32_t* drow = dst + (size_t)(visY0 + vy) * (size_t)dstW + visX0;
+
+            if (ya == y1 && !darkRow && !gridDark) {
+                hblend(ya, 0);
+                memcpy(drow, hrow[0].data(), (size_t)visW * sizeof(uint32_t));
+                continue;
+            }
+            hblend(ya, 0);
+            hblend(y1, 1);
+            const uint32_t* ha = hrow[0].data();
+            const uint32_t* hb = hrow[1].data();
+            if (scan == 0) {
+                for (int vx = 0; vx < visW; ++vx) {
+                    drow[vx] = 0xFF000000u | Lerp(ha[vx], hb[vx], wy);
+                }
+            } else {
+                for (int vx = 0; vx < visW; ++vx) {
+                    uint32_t px = 0xFF000000u | Lerp(ha[vx], hb[vx], wy);
+                    if (darkRow || (gridDark && colDark[(size_t)vx])) px = applyDark(px);
+                    drow[vx] = px;
+                }
+            }
+        }
+        return;
+    }
+
+    // 快路径 D：锐化（5 邻域卷积 + 源行复用）
+    {
+        static std::vector<int> sxs, sxas, sxbs;
+        static std::vector<uint8_t> colDark;
+        static std::vector<uint32_t> rowBuf;
+        if ((int)sxs.size() < visW) {
+            sxs.resize((size_t)visW);
+            sxas.resize((size_t)visW);
+            sxbs.resize((size_t)visW);
+        }
+        if ((int)rowBuf.size() < visW) rowBuf.resize((size_t)visW);
+        const bool gridDark = (scan > 0 && scanStyle == 1);
+        if (gridDark && (int)colDark.size() < visW) colDark.resize((size_t)visW);
+
+        uint32_t fx = fxStart;
+        for (int vx = 0; vx < visW; ++vx, fx += stepX) {
+            const int x0 = (int)(fx >> 16);
+            const int sx = ClampI(x0, 0, srcW - 1);
+            sxs[(size_t)vx]  = sx;
+            sxas[(size_t)vx] = ClampI(sx - 1, 0, srcW - 1);
+            sxbs[(size_t)vx] = ClampI(sx + 1, 0, srcW - 1);
+            if (gridDark) colDark[(size_t)vx] = (uint8_t)(x0 & 1);
+        }
+
+        const size_t rowBytes = (size_t)visW * sizeof(uint32_t);
+        int lastSyKey = -1;
+        uint32_t fy = fyStart;
+        for (int vy = 0; vy < visH; ++vy, fy += stepY) {
+            const int y0 = (int)(fy >> 16);
+            const int sy = ClampI(y0, 0, srcH - 1);
+            const int darkRow = (scan > 0 && ((y0 & 1) != 0)) ? 1 : 0;
+            const int syKey = (sy << 1) | darkRow;
+            if (syKey != lastSyKey) {
+                lastSyKey = syKey;
+                const uint16_t* rC = src + (size_t)sy * (size_t)srcW;
+                const uint16_t* rU = src + (size_t)ClampI(sy - 1, 0, srcH - 1) * (size_t)srcW;
+                const uint16_t* rD = src + (size_t)ClampI(sy + 1, 0, srcH - 1) * (size_t)srcW;
+                for (int vx = 0; vx < visW; ++vx) {
+                    const int sx = sxs[(size_t)vx], xa = sxas[(size_t)vx], xb = sxbs[(size_t)vx];
+                    const uint32_t c0 = lut[rC[sx]];
+                    const uint32_t cl = lut[rC[xa]];
+                    const uint32_t cr = lut[rC[xb]];
+                    const uint32_t cu = lut[rU[sx]];
+                    const uint32_t cd = lut[rD[sx]];
+                    const int rr = 5 * ChR(c0) - ChR(cl) - ChR(cr) - ChR(cu) - ChR(cd);
+                    const int gg = 5 * ChG(c0) - ChG(cl) - ChG(cr) - ChG(cu) - ChG(cd);
+                    const int bb = 5 * ChB(c0) - ChB(cl) - ChB(cr) - ChB(cu) - ChB(cd);
+                    uint32_t px = 0xFF000000u | MkRgb(rr, gg, bb);
+                    if (darkRow || (gridDark && colDark[(size_t)vx])) px = applyDark(px);
+                    rowBuf[(size_t)vx] = px;
+                }
+            }
+            memcpy(dst + (size_t)(visY0 + vy) * (size_t)dstW + visX0, rowBuf.data(), rowBytes);
+        }
+    }
 }

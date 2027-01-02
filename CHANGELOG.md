@@ -23,9 +23,22 @@
 - **Linux / macOS 完整可玩 SDL2 桌面前端**（[`src/platform/sdl_main.cpp`](src/platform/sdl_main.cpp)）：接入 48 kHz `AudioDsp` + `AudioRing` 音频回调、NDS 双屏布局切换 (`F2`) 与鼠标触控映射、NDS HD 2.0 (`--hd-scale`/`--hd-dir`/`F3`)、吹麦 (`F6`) / 合盖 (`F9`)、`.zip/.7z/.cso/.chd/.m3u` 自动解包、电池存档自动读写、SDL2 手柄热插拔、多槽位即时存档 (`F5`/`F7`/`1–5`)、倒带 (`Backspace`)、快进 (`Tab`)、全屏 (`F11`) 与截图 (`F12`)。
 - **Win64 桌面端体验增强**：新增原生文件/文件夹拖放（`WM_DROPFILES`，支持中文路径与压缩包自动识别）；扩展游戏库格式识别（补齐 PS1/N64/SMS/MSX/ZX/DOS）；新增 NDS 外设快捷键（按住 `Ctrl+M` 吹麦、`Ctrl+L` 合盖、`Ctrl+T` 切换系统实时时钟）；修复 CLI `--rom` 加载 `.zip/.7z/.m3u` 丢弃核心识别的问题。
 
+### 存档原子可靠性与自动化验证补齐
+- **Android 存档与备份原子化**：补全整机备份/恢复及快捷存档导出对逐游戏独立自动槽（`slot_auto_<gameKey>.sav/.png`）与 `.srm/.mcr` 电池存档的覆盖；统一即时存档、缩略图、ZIP 恢复与逐游戏配置为同目录临时文件 + `fd.sync()` + 原子替换；新增 `yeng::SaveResult` / `FlushBatteryFileEx` 并在 JNI 与 Java 层显式上报失败原因同时保留脏标志。
+- **运行态自检保护与 NDS 双屏自动化回归**：`yeng::SelfCheck()` 在游戏运行期间切换为只读契约校验（不破坏活动核心）；升级 `ycore-cli`、`ci_report.py`、`check_nds_2d_sample.py` 与 `CTest` 覆盖 NDS 上下双屏哈希与按键响应验证。
+
+### 多机种画质与帧率双优化（GBA / SFC / GBC / PS1 / NDS · 全平台显示管线）
+- **GBA / SFC / GBC 核心提速与硬件 LCD 色彩校正**：
+  - **SFC**：图层优先 8 像素瓦片跨度 PPU、32K 色彩查表、零除法总线与 SPC700/SDSP 热路径提速（`hmds-sfcdemo.bin` 600 帧实测 `0.824 → 0.441 ms`，`+86.8% FPS`）。
+  - **GBA**：定时器内联与溢出直跳、瓦片跨度文本 BG + 稀疏跳行、非仿射 OBJ 专路径、零开销 32K `AGB-001` LCD 色彩校正查表；叠加 ARM/Thumb 优化后 `hmds-demo.gba` 600 帧实测 `2.107 → 1.504 ms`（`+40.0% FPS`）。
+  - **GB / GBC**：零拷贝 `MapRomBank` 指针缓存、内联 `GbApu::TickFast`、事件对齐 HALT 跳步、瓦片跨度扫描线 PPU 与 32K `CGB-001` LCD 色彩校正查表（`hmds-gbtest.gb` 600 帧实测 `0.240 → 0.176 ms`，`+36.6% FPS`）。
+- **PS1 真 2×（`640×480`）高清 3D 与核心提速**：新增独立文件静态 2× 内部 3D 光栅器与 2×2 盒式 SSAA 回落（保持精确 `2,775,704` B 即时存档契约），消除每像素 64 位整数除法，加入 32K 色彩查表、CLUT/纹理窗口外提、RAM 优先总线与 SPU 活跃声道预筛。
+- **NDS 3D 画质/速度修复与 ARM/Thumb 通用提速**：修复 4×–6× NDS HD 下 3D 回退 1× 模糊与 2D 前景 UI 暗边问题，升级 3D 屏幕空间增量梯度、Top-Left 填充规则、6 面裁剪、调色板预解包与条件透明通道清零；重构 ARM/Thumb 解释器热/冷路径、无分支条件码/标志位计算与 NDS SPU 活跃声道掩码早退。
+- **跨平台显示与着色器升级**：抽离 [`src/core/retro_hd.h`](src/core/retro_hd.h) 边缘自适应整数倍高清（2×–6×，带 1px 字体保护）与 64K 融合色彩查表；Win64 新增单屏原生比例高清直出、QPC 60 Hz 节拍与 `Ctrl+H / Ctrl+G / Ctrl+P` 热键；Android 升级 9-tap 3×3 xBR 着色器、分模式特化 Shader、Ping-Pong 双纹理、`clock_nanosleep` 精密节拍及显示选项 UI（LCD 校色 / PS1 2×）；Linux SDL2 新增高清/校色/整数缩放/PS1 2× 参数与 `SDL_LockTexture` 流式上传。
+
 ### 内存安全与 4 路自动化 CI
 - [`CMakeLists.txt`](CMakeLists.txt) 新增 `-DYBUILD_SANITIZERS=ON`（AddressSanitizer + UndefinedBehaviorSanitizer）。
-- [`ycore-safety-test`](tools/safety_test.cpp) 扩展至 **108 项**自动化断言，全面覆盖上述全部硬件修复、跨核电池隔离与音频 DSP 边界。
+- [`ycore-safety-test`](tools/safety_test.cpp) 扩展至 **124 项**自动化断言，全面覆盖硬件精度、跨核电池隔离、原子存档状态码、PS1 真 2× / NDS 4×–6× 3D 透传与 `retro_hd.h` 算法契约。
 - [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 升级为 **4 路并发验证**：Linux CMake + 真 SDL2 编译、Linux ASan + UBSan 内存安全验证、Windows MinGW-w64 + 14 项无 ROM 自检 + NDS HD 校验、以及 Android 3-ABI NDK 构建与 APK 权限白名单校验。
 
 ---

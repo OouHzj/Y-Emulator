@@ -1,10 +1,15 @@
 // ============================================================================
 // android_src/jni/gl_renderer.cpp —— R1805: Android OpenGL ES 2.0/3.0 原生 GPU 渲染实现
+//   · 编译期特化每模式 GLSL Program（#define SHADER_MODE <m>，消除片元动态分支）
+//   · 9-tap 3x3 xBR / ScaleFX-lite 斜边插值（区分斜边与 1px 正交文字笔画）
+//   · 正交可叠加 uLcdColor（0=关 1=AGB-001 2=CGB-001，无幂函数快速多项式 gamma 近似）
+//   · Ping-Pong 双缓冲纹理池 tex_[2][2]（消除移动端 GPU 管线停顿）
 // ============================================================================
 #include "gl_renderer.h"
 
 #include <android/log.h>
 #include <chrono>
+#include <cstdio>
 
 #define GL_LOGI(...) __android_log_print(ANDROID_LOG_INFO,  "YCoreGL", __VA_ARGS__)
 #define GL_LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "YCoreGL", __VA_ARGS__)
@@ -23,79 +28,147 @@ void main() {
 }
 )";
 
-// 统一纯平直角 GLSL ES 2.0 片元着色器（单 Program 零卡顿热切换，100% 严禁桶形曲率）
+// 纯平直角 GLSL ES 2.0 片元着色器模板（通过前置 #define SHADER_MODE <m> 编译期特化，100% 严禁桶形曲率）
 //   0 = 锐利像素 (Nearest)
 //   1 = 锐化双线性 (Sharp-Bilinear)
 //   2 = 平铺扫描线 (Flat Scanlines)
 //   3 = 掌机 LCD 点阵栅格
 //   4 = 鲜艳色彩增强
-//   6 = xBRZ-lite 像素边缘平滑（纯平直角）
-//   7 = GBA 硬件色彩还原校正（对标 mGBA/higan LCD 色彩空间，消除 OLED 刺眼过饱和）
+//   6 = 9-tap 3x3 xBR / ScaleFX-lite 像素高清斜边插值（保 1px 字体锐利、平顺精灵斜边）
+//   7 = GBA 硬件色彩还原校正（AGB-001 LCD 色彩空间，消除 OLED 刺眼过饱和）
+//   uLcdColor: 0=关 1=AGB-001 GBA LCD 2=CGB-001 GBC LCD（可与任意着色器正交叠加，无幂函数）
 //   uGbPal: 0=关 1=DMG 经典绿屏 2=Pocket 经典灰 3=复古琥珀 4=清透冰蓝（可与任意着色器叠加）
 constexpr const char* kFragSrc = R"(
+#ifndef SHADER_MODE
+#define SHADER_MODE 0
+#endif
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTex;
-uniform int uMode;
 uniform int uGbPal;
+uniform int uLcdColor;
 uniform vec2 uTexSize;
 uniform vec2 uDstSize;
 varying vec2 vUv;
 
+#if SHADER_MODE == 1 || SHADER_MODE == 2 || SHADER_MODE == 4 || SHADER_MODE == 7
 vec2 sharpUv(vec2 uv) {
-    vec2 texel = uv * uTexSize;
+    vec2 texSz = max(uTexSize, vec2(1.0));
+    vec2 texel = uv * texSz;
     vec2 texelFloor = floor(texel);
-    vec2 s = max(floor(uDstSize / max(uTexSize, vec2(1.0))), vec2(1.0));
+    vec2 s = max(floor(uDstSize / texSz), vec2(1.0));
     vec2 regionRange = 0.5 - 0.5 / s;
     vec2 distFromCenter = fract(texel) - 0.5;
     vec2 f = (distFromCenter - clamp(distFromCenter, -regionRange, regionRange)) * s + 0.5;
-    return (texelFloor + f) / uTexSize;
+    return (texelFloor + f) / texSz;
+}
+#endif
+
+#if SHADER_MODE == 6
+float colDist(vec3 x, vec3 y) {
+    vec3 d = x - y;
+    float dy = abs(dot(d, vec3(0.299, 0.587, 0.114)));
+    float du = abs(dot(d, vec3(-0.169, -0.331, 0.500)));
+    float dv = abs(dot(d, vec3(0.500, -0.419, -0.081)));
+    return dy + 0.35 * du + 0.35 * dv;
 }
 
-float colDist(vec3 a, vec3 b) {
-    vec3 d = abs(a - b);
-    return d.r * 0.299 + d.g * 0.587 + d.b * 0.114;
+vec3 blendXbrCorner(vec3 baseCol, vec3 n1, vec3 n2,
+                    float d_n1n2, float d_en1, float d_en2,
+                    float d_ecn, float d_edg1, float d_edg2,
+                    float d_opp1, float d_opp2,
+                    float coordSum, float aa) {
+    if (coordSum < 0.5 + aa && d_n1n2 < 0.12 && min(d_en1, d_en2) > 0.08 && min(d_edg1, d_edg2) < 0.14) {
+        float eWt = d_edg1 + d_edg2 + 2.0 * d_n1n2;
+        float cWt = d_opp1 + d_opp2 + 2.0 * d_ecn;
+        if (eWt + 0.01 < cWt) {
+            float w = 1.0 - smoothstep(0.5 - aa, 0.5 + aa, coordSum);
+            return mix(baseCol, 0.5 * (n1 + n2), w);
+        }
+    }
+    return baseCol;
 }
 
 vec3 xbrzLite(vec2 uv) {
-    vec2 px = 1.0 / max(uTexSize, vec2(1.0));
-    vec2 f = fract(uv * uTexSize);
-    vec2 base = (floor(uv * uTexSize) + 0.5) * px;
+    vec2 texSz = max(uTexSize, vec2(1.0));
+    vec2 px = 1.0 / texSz;
+    vec2 tc = uv * texSz;
+    vec2 fp = fract(tc);
+    vec2 base = (floor(tc) + 0.5) * px;
+
+    // 9-tap 3x3 邻域（a b c / d e f / g h i）
+    vec3 a = texture2D(uTex, base + vec2(-px.x, -px.y)).rgb;
+    vec3 b = texture2D(uTex, base + vec2(  0.0, -px.y)).rgb;
+    vec3 c = texture2D(uTex, base + vec2( px.x, -px.y)).rgb;
+    vec3 d = texture2D(uTex, base + vec2(-px.x,   0.0)).rgb;
     vec3 e = texture2D(uTex, base).rgb;
-    vec3 n = texture2D(uTex, base + vec2(0.0, -px.y)).rgb;
-    vec3 s = texture2D(uTex, base + vec2(0.0,  px.y)).rgb;
-    vec3 w = texture2D(uTex, base + vec2(-px.x, 0.0)).rgb;
-    vec3 ea = texture2D(uTex, base + vec2( px.x, 0.0)).rgb;
+    vec3 f = texture2D(uTex, base + vec2( px.x,   0.0)).rgb;
+    vec3 g = texture2D(uTex, base + vec2(-px.x,  px.y)).rgb;
+    vec3 h = texture2D(uTex, base + vec2(  0.0,  px.y)).rgb;
+    vec3 i = texture2D(uTex, base + vec2( px.x,  px.y)).rgb;
+
+    float d_eb = colDist(e, b);
+    float d_ed = colDist(e, d);
+    float d_ef = colDist(e, f);
+    float d_eh = colDist(e, h);
+
+    float d_ea = colDist(e, a);
+    float d_ec = colDist(e, c);
+    float d_eg = colDist(e, g);
+    float d_ei = colDist(e, i);
+
+    float d_bd = colDist(b, d);
+    float d_bf = colDist(b, f);
+    float d_hd = colDist(h, d);
+    float d_hf = colDist(h, f);
+
+    vec2 scale2 = uDstSize / texSz;
+    float pxScale = max(min(scale2.x, scale2.y), 1.0);
+    float aa = clamp(0.707 / pxScale, 0.06, 0.35);
+
     vec3 outc = e;
-    const float thr = 0.08;
-    // 依据邻域连通边缘平滑四角斜阶（经典 xBR/Scale2x 混合，零几何变形）
-    if (colDist(n, w) < thr && colDist(n, ea) > thr && colDist(w, s) > thr) {
-        float k = clamp(1.0 - (f.x + f.y) * 1.35, 0.0, 0.75);
-        outc = mix(outc, 0.5 * (n + w), k);
-    }
-    if (colDist(n, ea) < thr && colDist(n, w) > thr && colDist(ea, s) > thr) {
-        float k = clamp(1.0 - ((1.0 - f.x) + f.y) * 1.35, 0.0, 0.75);
-        outc = mix(outc, 0.5 * (n + ea), k);
-    }
-    if (colDist(s, w) < thr && colDist(s, ea) > thr && colDist(w, n) > thr) {
-        float k = clamp(1.0 - (f.x + (1.0 - f.y)) * 1.35, 0.0, 0.75);
-        outc = mix(outc, 0.5 * (s + w), k);
-    }
-    if (colDist(s, ea) < thr && colDist(s, w) > thr && colDist(ea, n) > thr) {
-        float k = clamp(1.0 - ((1.0 - f.x) + (1.0 - f.y)) * 1.35, 0.0, 0.75);
-        outc = mix(outc, 0.5 * (s + ea), k);
-    }
+    outc = blendXbrCorner(outc, b, d, d_bd, d_eb, d_ed, d_ea, d_ec, d_eg, d_bf, d_hd,
+                          fp.x + fp.y, aa);
+    outc = blendXbrCorner(outc, b, f, d_bf, d_eb, d_ef, d_ec, d_ea, d_ei, d_bd, d_hf,
+                          (1.0 - fp.x) + fp.y, aa);
+    outc = blendXbrCorner(outc, h, d, d_hd, d_eh, d_ed, d_eg, d_ea, d_ei, d_hf, d_bd,
+                          fp.x + (1.0 - fp.y), aa);
+    outc = blendXbrCorner(outc, h, f, d_hf, d_eh, d_ef, d_ei, d_ec, d_eg, d_hd, d_bf,
+                          (1.0 - fp.x) + (1.0 - fp.y), aa);
     return outc;
 }
+#endif
 
-vec3 gbaColorCorrect(vec3 c) {
-    // 对标 mGBA/higan AGB-001 LCD 色彩矩阵：先做高 gamma 还原，再做色域混合与 2.2 展示校正
-    vec3 lin = pow(clamp(c, 0.0, 1.0), vec3(3.2));
-    vec3 m = vec3(
-        lin.r * 0.84 + lin.g * 0.14 + lin.b * 0.02,
-        lin.r * 0.06 + lin.g * 0.76 + lin.b * 0.18,
-        lin.r * 0.04 + lin.g * 0.16 + lin.b * 0.80
-    );
-    return pow(clamp(m, 0.0, 1.0), vec3(1.0 / 2.2));
+// 正交掌机 LCD 色彩还原（快速多项式 c*c / sqrt 混合近似 gamma，无幂函数调用）
+vec3 applyLcdColor(vec3 c, int lcdMode) {
+    vec3 cc = clamp(c, 0.0, 1.0);
+    vec3 c2 = cc * cc;
+    vec3 lin;
+    vec3 m;
+    if (lcdMode == 1) {
+        // AGB-001 GBA LCD: gamma(~3.2 -> 2.2) + 硬件色域矩阵
+        vec3 c3 = c2 * cc;
+        lin = mix(c3, c2 * c2, 0.2);
+        m = vec3(
+            lin.r * 0.84 + lin.g * 0.14 + lin.b * 0.02,
+            lin.r * 0.06 + lin.g * 0.80 + lin.b * 0.14,
+            lin.r * 0.04 + lin.g * 0.10 + lin.b * 0.86
+        );
+    } else {
+        // CGB-001 GBC LCD: gamma(~2.6 -> 2.2) + 硬件色域矩阵
+        lin = c2 * mix(sqrt(cc), cc, 0.2);
+        m = vec3(
+            lin.r * 0.82 + lin.g * 0.14 + lin.b * 0.04,
+            lin.r * 0.08 + lin.g * 0.78 + lin.b * 0.14,
+            lin.r * 0.02 + lin.g * 0.20 + lin.b * 0.78
+        );
+    }
+    vec3 cm = clamp(m, 0.0, 1.0);
+    vec3 s = sqrt(cm);
+    return mix(s, sqrt(s), 0.18);
 }
 
 vec3 applyGbPalette(vec3 c, int pal) {
@@ -121,43 +194,47 @@ vec3 applyGbPalette(vec3 c, int pal) {
 }
 
 void main() {
-    vec3 col;
-    if (uMode == 0) {
-        col = texture2D(uTex, vUv).rgb;
-    } else if (uMode == 1) {
-        col = texture2D(uTex, sharpUv(vUv)).rgb;
-    } else if (uMode == 2) {
-        vec3 c = texture2D(uTex, sharpUv(vUv)).rgb;
-        float scan = 0.86 + 0.14 * cos(vUv.y * uTexSize.y * 6.2831853);
-        col = clamp(c * scan, 0.0, 1.0);
-    } else if (uMode == 3) {
-        vec3 c = texture2D(uTex, vUv).rgb;
-        vec2 sub = fract(vUv * uTexSize);
-        float gx = smoothstep(0.0, 0.10, sub.x) * smoothstep(0.0, 0.10, 1.0 - sub.x);
-        float gy = smoothstep(0.0, 0.10, sub.y) * smoothstep(0.0, 0.10, 1.0 - sub.y);
-        float grid = 0.86 + 0.14 * gx * gy;
-        vec3 warm = vec3(c.r * 1.02, c.g * 1.01, c.b * 0.97);
-        col = clamp(warm * grid, 0.0, 1.0);
-    } else if (uMode == 6) {
-        col = xbrzLite(vUv);
-    } else if (uMode == 7) {
-        col = gbaColorCorrect(texture2D(uTex, sharpUv(vUv)).rgb);
-    } else {
-        vec3 c = texture2D(uTex, sharpUv(vUv)).rgb;
-        float lum = dot(c, vec3(0.299, 0.587, 0.114));
-        vec3 sat = mix(vec3(lum), c, 1.18);
-        col = pow(clamp(sat, 0.0, 1.0), vec3(0.94));
+#if SHADER_MODE == 0
+    vec3 col = texture2D(uTex, vUv).rgb;
+#elif SHADER_MODE == 1
+    vec3 col = texture2D(uTex, sharpUv(vUv)).rgb;
+#elif SHADER_MODE == 2
+    vec3 c = texture2D(uTex, sharpUv(vUv)).rgb;
+    float scan = 0.86 + 0.14 * cos(vUv.y * uTexSize.y * 6.2831853);
+    vec3 col = clamp(c * scan, 0.0, 1.0);
+#elif SHADER_MODE == 3
+    vec3 c = texture2D(uTex, vUv).rgb;
+    vec2 sub = fract(vUv * uTexSize);
+    float gx = smoothstep(0.0, 0.10, sub.x) * smoothstep(0.0, 0.10, 1.0 - sub.x);
+    float gy = smoothstep(0.0, 0.10, sub.y) * smoothstep(0.0, 0.10, 1.0 - sub.y);
+    float grid = 0.86 + 0.14 * gx * gy;
+    vec3 warm = vec3(c.r * 1.02, c.g * 1.01, c.b * 0.97);
+    vec3 col = clamp(warm * grid, 0.0, 1.0);
+#elif SHADER_MODE == 6
+    vec3 col = xbrzLite(vUv);
+#elif SHADER_MODE == 7
+    vec3 col = applyLcdColor(texture2D(uTex, sharpUv(vUv)).rgb, 1);
+#else
+    vec3 c = texture2D(uTex, sharpUv(vUv)).rgb;
+    float lum = dot(c, vec3(0.299, 0.587, 0.114));
+    vec3 sat = clamp(mix(vec3(lum), c, 1.18), 0.0, 1.0);
+    vec3 col = mix(sat, sqrt(sat), 0.12);
+#endif
+#if SHADER_MODE != 7
+    if (uLcdColor > 0) {
+        col = applyLcdColor(col, uLcdColor);
     }
+#endif
     col = applyGbPalette(col, uGbPal);
     gl_FragColor = vec4(col, 1.0);
 }
 )";
 
-GLuint CompileShader(GLenum type, const char* src)
+GLuint CompileShaderSources(GLenum type, const char* const* srcs, GLsizei count)
 {
     GLuint sh = glCreateShader(type);
     if (!sh) return 0;
-    glShaderSource(sh, 1, &src, nullptr);
+    glShaderSource(sh, count, srcs, nullptr);
     glCompileShader(sh);
     GLint ok = 0;
     glGetShaderiv(sh, GL_COMPILE_STATUS, &ok);
@@ -231,16 +308,28 @@ bool GlRenderer::EnsureContext()
     return true;
 }
 
-bool GlRenderer::BuildProgram()
+bool GlRenderer::BuildModeProgram(int mode)
 {
-    if (prog_ != 0) return true;
-    GLuint vs = CompileShader(GL_VERTEX_SHADER, kVertSrc);
-    GLuint fs = CompileShader(GL_FRAGMENT_SHADER, kFragSrc);
+    if (mode < 0 || mode >= yandroid::SHADER_COUNT || mode == yandroid::SHADER_SOFTWARE) {
+        return false;
+    }
+    if (progs_[mode] != 0) return true;
+    if (progFailed_[mode]) return false;
+
+    const char* vsSrcs[1] = { kVertSrc };
+    GLuint vs = CompileShaderSources(GL_VERTEX_SHADER, vsSrcs, 1);
+
+    char header[48];
+    std::snprintf(header, sizeof(header), "#define SHADER_MODE %d\n", mode);
+    const char* fsSrcs[2] = { header, kFragSrc };
+    GLuint fs = CompileShaderSources(GL_FRAGMENT_SHADER, fsSrcs, 2);
     if (!vs || !fs) {
         if (vs) glDeleteShader(vs);
         if (fs) glDeleteShader(fs);
+        progFailed_[mode] = true;
         return false;
     }
+
     GLuint p = glCreateProgram();
     glAttachShader(p, vs);
     glAttachShader(p, fs);
@@ -252,32 +341,90 @@ bool GlRenderer::BuildProgram()
     if (!ok) {
         char log[512] = { 0 };
         glGetProgramInfoLog(p, (GLsizei)sizeof(log) - 1, nullptr, log);
-        GL_LOGE("GLSL 链接失败: %s", log);
+        GL_LOGE("GLSL 链接失败(mode=%d): %s", mode, log);
         glDeleteProgram(p);
+        progFailed_[mode] = true;
         return false;
     }
-    prog_ = p;
-    aPos_ = glGetAttribLocation(prog_, "aPos");
-    aUv_ = glGetAttribLocation(prog_, "aUv");
-    uTex_ = glGetUniformLocation(prog_, "uTex");
-    uMode_ = glGetUniformLocation(prog_, "uMode");
-    uGbPal_ = glGetUniformLocation(prog_, "uGbPal");
-    uTexSize_ = glGetUniformLocation(prog_, "uTexSize");
-    uDstSize_ = glGetUniformLocation(prog_, "uDstSize");
 
-    glGenTextures(2, tex_);
-    for (int i = 0; i < 2; ++i) {
-        glBindTexture(GL_TEXTURE_2D, tex_[i]);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        texW_[i] = texH_[i] = 0;
-        texLinear_[i] = -1;
+    progs_[mode] = p;
+    aPos_[mode] = glGetAttribLocation(p, "aPos");
+    aUv_[mode] = glGetAttribLocation(p, "aUv");
+    uTex_[mode] = glGetUniformLocation(p, "uTex");
+    uGbPal_[mode] = glGetUniformLocation(p, "uGbPal");
+    uLcdColor_[mode] = glGetUniformLocation(p, "uLcdColor");
+    uTexSize_[mode] = glGetUniformLocation(p, "uTexSize");
+    uDstSize_[mode] = glGetUniformLocation(p, "uDstSize");
+    GL_LOGI("特化着色器就绪: mode=%d (%s)", mode, yandroid::ShaderModeName(mode));
+    return true;
+}
+
+int GlRenderer::ResolveProgram(int mode)
+{
+    if (mode >= 0 && mode < yandroid::SHADER_COUNT && mode != yandroid::SHADER_SOFTWARE) {
+        if (progs_[mode] != 0 || BuildModeProgram(mode)) {
+            return mode;
+        }
     }
+    if (progs_[yandroid::SHADER_NEAREST] != 0 || BuildModeProgram(yandroid::SHADER_NEAREST)) {
+        return yandroid::SHADER_NEAREST;
+    }
+    return -1;
+}
+
+bool GlRenderer::InitGl()
+{
+    if (glInit_) return true;
+
+    for (int r = 0; r < 2; ++r) {
+        glGenTextures(2, tex_[r]);
+        for (int s = 0; s < 2; ++s) {
+            glBindTexture(GL_TEXTURE_2D, tex_[r][s]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            texW_[r][s] = texH_[r][s] = 0;
+            texLinear_[r][s] = -1;
+        }
+    }
+    texRing_ = 0;
+
+    if (!BuildModeProgram(yandroid::SHADER_NEAREST)) {
+        DestroyGl();
+        return false;
+    }
+
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_CULL_FACE);
-    GL_LOGI("OpenGL ES 5 模式着色器程序就绪 (%s)", (const char*)glGetString(GL_RENDERER));
+    glInit_ = true;
+    GL_LOGI("OpenGL ES 特化多模式渲染管线与 Ping-Pong 纹理池就绪 (%s)",
+            (const char*)glGetString(GL_RENDERER));
     return true;
+}
+
+void GlRenderer::DestroyGl()
+{
+    const bool hasCurrent = (dpy_ != EGL_NO_DISPLAY && ctx_ != EGL_NO_CONTEXT &&
+                             eglGetCurrentContext() == ctx_);
+    for (int r = 0; r < 2; ++r) {
+        if (hasCurrent && (tex_[r][0] || tex_[r][1])) {
+            glDeleteTextures(2, tex_[r]);
+        }
+        tex_[r][0] = tex_[r][1] = 0;
+        texW_[r][0] = texW_[r][1] = 0;
+        texH_[r][0] = texH_[r][1] = 0;
+        texLinear_[r][0] = texLinear_[r][1] = -1;
+    }
+    for (int m = 0; m < yandroid::SHADER_COUNT; ++m) {
+        if (hasCurrent && progs_[m]) {
+            glDeleteProgram(progs_[m]);
+        }
+        progs_[m] = 0;
+        progFailed_[m] = false;
+        aPos_[m] = aUv_[m] = uTex_[m] = uGbPal_[m] = uLcdColor_[m] = uTexSize_[m] = uDstSize_[m] = -1;
+    }
+    texRing_ = 0;
+    glInit_ = false;
 }
 
 void GlRenderer::DetachSurface()
@@ -301,16 +448,10 @@ void GlRenderer::Shutdown()
 {
     if (dpy_ != EGL_NO_DISPLAY && ctx_ != EGL_NO_CONTEXT) {
         if (surf_ != EGL_NO_SURFACE && eglMakeCurrent(dpy_, surf_, surf_, ctx_)) {
-            if (tex_[0] || tex_[1]) {
-                glDeleteTextures(2, tex_);
-                tex_[0] = tex_[1] = 0;
-            }
-            if (prog_) {
-                glDeleteProgram(prog_);
-                prog_ = 0;
-            }
+            DestroyGl();
         }
     }
+    DestroyGl();
     DetachSurface();
     if (dpy_ != EGL_NO_DISPLAY) {
         if (ctx_ != EGL_NO_CONTEXT) {
@@ -321,10 +462,6 @@ void GlRenderer::Shutdown()
         dpy_ = EGL_NO_DISPLAY;
     }
     cfg_ = nullptr;
-    prog_ = 0;
-    tex_[0] = tex_[1] = 0;
-    texW_[0] = texW_[1] = texH_[0] = texH_[1] = 0;
-    texLinear_[0] = texLinear_[1] = -1;
     boundGen_ = 0;
     ready_ = false;
 }
@@ -384,7 +521,7 @@ bool GlRenderer::SyncSurface(ANativeWindow* acquiredWin, uint64_t gen, int& outW
     // 禁用强制 vsync 阻塞，交由 FramePacer 精确控制 60Hz 与 2x/4x 倍速节拍
     eglSwapInterval(dpy_, 0);
 
-    if (!BuildProgram()) {
+    if (!InitGl()) {
         Shutdown();
         initFailed_ = true;
         return false;
@@ -407,33 +544,38 @@ bool GlRenderer::SyncSurface(ANativeWindow* acquiredWin, uint64_t gen, int& outW
     return true;
 }
 
-void GlRenderer::EnsureTexture(int idx, const uint16_t* pixels, int w, int h, bool linear)
+void GlRenderer::EnsureTexture(int ring, int idx, const uint16_t* pixels, int w, int h, bool linear)
 {
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, tex_[idx]);
+    glBindTexture(GL_TEXTURE_2D, tex_[ring][idx]);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
 
     const int wantLin = linear ? 1 : 0;
-    if (texLinear_[idx] != wantLin) {
+    if (texLinear_[ring][idx] != wantLin) {
         const GLint flt = linear ? GL_LINEAR : GL_NEAREST;
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, flt);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, flt);
-        texLinear_[idx] = wantLin;
+        texLinear_[ring][idx] = wantLin;
     }
 
-    if (texW_[idx] != w || texH_[idx] != h) {
+    if (texW_[ring][idx] != w || texH_[ring][idx] != h) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, w, h, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, pixels);
-        texW_[idx] = w;
-        texH_[idx] = h;
+        texW_[ring][idx] = w;
+        texH_[ring][idx] = h;
     } else {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, pixels);
     }
 }
 
-void GlRenderer::DrawQuad(int idx, const yandroid::ScreenRect& r, int shaderMode, int gbPalette)
+void GlRenderer::DrawQuad(int progIdx, int ring, int idx, const yandroid::ScreenRect& r,
+                          int gbPalette, int lcdColorMode)
 {
     const yandroid::QuadNdc q = yandroid::ComputeQuadNdc(r, surfW_, surfH_);
     if (!q.valid) return;
+
+    const GLint aPos = aPos_[progIdx];
+    const GLint aUv = aUv_[progIdx];
+    if (aPos < 0 || aUv < 0) return;
 
     // 4 顶点三角带：左下 / 右下 / 左上 / 右上（v=1 为图像底边，v=0 为顶边）
     const GLfloat verts[16] = {
@@ -444,20 +586,20 @@ void GlRenderer::DrawQuad(int idx, const yandroid::ScreenRect& r, int shaderMode
     };
 
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, tex_[idx]);
-    glUniform1i(uTex_, 0);
-    glUniform1i(uMode_, shaderMode);
-    if (uGbPal_ >= 0) glUniform1i(uGbPal_, yandroid::ClampGbPaletteMode(gbPalette));
-    glUniform2f(uTexSize_, (GLfloat)r.srcW, (GLfloat)r.srcH);
-    glUniform2f(uDstSize_, (GLfloat)r.w, (GLfloat)r.h);
+    glBindTexture(GL_TEXTURE_2D, tex_[ring][idx]);
+    if (uTex_[progIdx] >= 0) glUniform1i(uTex_[progIdx], 0);
+    if (uGbPal_[progIdx] >= 0) glUniform1i(uGbPal_[progIdx], yandroid::ClampGbPaletteMode(gbPalette));
+    if (uLcdColor_[progIdx] >= 0) glUniform1i(uLcdColor_[progIdx], (lcdColorMode == 1 || lcdColorMode == 2) ? lcdColorMode : 0);
+    if (uTexSize_[progIdx] >= 0) glUniform2f(uTexSize_[progIdx], (GLfloat)r.srcW, (GLfloat)r.srcH);
+    if (uDstSize_[progIdx] >= 0) glUniform2f(uDstSize_[progIdx], (GLfloat)r.w, (GLfloat)r.h);
 
-    glEnableVertexAttribArray((GLuint)aPos_);
-    glEnableVertexAttribArray((GLuint)aUv_);
-    glVertexAttribPointer((GLuint)aPos_, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(GLfloat), verts);
-    glVertexAttribPointer((GLuint)aUv_,  2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(GLfloat), verts + 2);
+    glEnableVertexAttribArray((GLuint)aPos);
+    glEnableVertexAttribArray((GLuint)aUv);
+    glVertexAttribPointer((GLuint)aPos, 2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(GLfloat), verts);
+    glVertexAttribPointer((GLuint)aUv,  2, GL_FLOAT, GL_FALSE, 4 * (GLsizei)sizeof(GLfloat), verts + 2);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    glDisableVertexAttribArray((GLuint)aPos_);
-    glDisableVertexAttribArray((GLuint)aUv_);
+    glDisableVertexAttribArray((GLuint)aPos);
+    glDisableVertexAttribArray((GLuint)aUv);
 }
 
 bool GlRenderer::Present(const uint16_t* s0, int w0, int h0,
@@ -467,38 +609,44 @@ bool GlRenderer::Present(const uint16_t* s0, int w0, int h0,
                          int gbPalette,
                          int64_t& outUploadUs,
                          int64_t& outDrawUs,
-                         int64_t& outSwapUs)
+                         int64_t& outSwapUs,
+                         int lcdColorMode)
 {
     outUploadUs = outDrawUs = outSwapUs = 0;
     if (!IsReady() || surfW_ <= 0 || surfH_ <= 0) return false;
 
     const int mode = yandroid::ClampShaderMode(shaderMode);
     if (mode == yandroid::SHADER_SOFTWARE) return false;
-    const bool linear = yandroid::ShaderUsesLinearFilter(mode);
+    const int progIdx = ResolveProgram(mode);
+    if (progIdx < 0) return false;
+
+    const bool linear = yandroid::ShaderUsesLinearFilter(progIdx);
+    const int ring = texRing_;
 
     const auto t0 = std::chrono::steady_clock::now();
     if (lay.geom[0].visible && s0 && w0 > 0 && h0 > 0) {
-        EnsureTexture(0, s0, w0, h0, linear);
+        EnsureTexture(ring, 0, s0, w0, h0, linear);
     }
     if (lay.geom[1].visible && s1 && w1 > 0 && h1 > 0) {
-        EnsureTexture(1, s1, w1, h1, linear);
+        EnsureTexture(ring, 1, s1, w1, h1, linear);
     }
     const auto t1 = std::chrono::steady_clock::now();
 
     glViewport(0, 0, surfW_, surfH_);
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
-    glUseProgram(prog_);
+    glUseProgram(progs_[progIdx]);
 
     if (lay.geom[0].visible && s0 && w0 > 0 && h0 > 0) {
-        DrawQuad(0, lay.geom[0], mode, gbPalette);
+        DrawQuad(progIdx, ring, 0, lay.geom[0], gbPalette, lcdColorMode);
     }
     if (lay.geom[1].visible && s1 && w1 > 0 && h1 > 0) {
-        DrawQuad(1, lay.geom[1], mode, gbPalette);
+        DrawQuad(progIdx, ring, 1, lay.geom[1], gbPalette, lcdColorMode);
     }
     const auto t2 = std::chrono::steady_clock::now();
 
     const EGLBoolean swapped = eglSwapBuffers(dpy_, surf_);
+    texRing_ ^= 1;
     const auto t3 = std::chrono::steady_clock::now();
 
     outUploadUs = std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count();

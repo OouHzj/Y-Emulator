@@ -137,6 +137,12 @@ int  DisplayScanlineStrength(int slider);
 void DisplayBlit(const uint32_t* src, int sw, int sh,
                  uint32_t* dst, int dw, int dh, const DisplayConfig& c);
 
+// 直通 RGB565 → XRGB8888 呈现（使用融合 64K 查表 + 仅清黑边 + 最近邻/双线性/锐化 + 可选扫描线/栅格）。
+// lcdMode: 0=原始, 1=AGB-001 GBA LCD, 2=CGB-001 GBC LCD。
+void DisplayBlitRgb565Direct(uint32_t* dst, int dstW, int dstH,
+                             const uint16_t* src, int srcW, int srcH,
+                             const DisplayConfig& c, int lcdMode = 0);
+
 // ★ 第 223 轮：按 NDS 双屏布局算出"每个屏在画布里的摆放矩形"（纯函数，便于考卷断言）。
 //   layout：0=上下 1=仅上 2=仅下；out[i] = {x,y,w,h}，不可见时 w=h=0。
 //   单屏核（screenCount==1）一律铺满画布，不受 layout 影响。

@@ -8,6 +8,7 @@ extern unsigned g_mdIrqAcks;   // R756: CPU IRQ ack count
 #include "cli/cli_decls.h"
 #include "core/nds.h"
 #include "core/nds_hd.h"
+#include "core/retro_hd.h"
 #include "core/core_api.h"
 #include "core/core_registry.h"   // R1306
 #include "core/ss_cd.h"   // ★ R593：SS CD 镜像（iso/cue）
@@ -1051,6 +1052,65 @@ static bool HdNdsView()
            !g_disp.rotate && !g_disp.mirror && g_page == PAGE_NONE;
 }
 
+// 单屏复古核高清直出路径（绕过 512×768 竖屏外壳画布，按真实宽高比铺满窗口）
+static int         g_retroHdScale = 1;       // Ctrl+H 循环 1→2→3→4→1
+static std::string g_osdMsg;                 // 短时标题栏 + 画面角标提示
+static ULONGLONG   g_osdUntilTick = 0;
+static bool        g_titleForceRefresh = false;
+static bool        g_inTestMode = false;
+
+static void InvalidateSettingsRowsCache();
+
+static void SetWinOsd(const char* msg)
+{
+    g_osdMsg = (msg && *msg) ? msg : "";
+    g_osdUntilTick = GetTickCount64() + 2500ULL;
+    g_titleForceRefresh = true;
+}
+
+static bool HdRetroView()
+{
+    return g_core && g_core->ScreenCount() == 1 &&
+           !g_disp.rotate && !g_disp.mirror && g_page == PAGE_NONE && !g_inputViz;
+}
+
+static const uint16_t* GetRetroSourceFb(int& sw, int& sh)
+{
+    sw = 0;
+    sh = 0;
+    if (!g_core) return nullptr;
+    const char* cn = g_core->CoreName();
+    if (cn && !strcmp(cn, "psx") && yeng::GetPsxGpuScale() == 2) {
+        const u16* hi = PsxGetHiResFb(sw, sh);
+        if (hi && sw > 0 && sh > 0) return hi;
+    }
+    const u16* fb = g_core->GetScreen(0);
+    sw = g_core->ScreenWidth();
+    sh = g_core->ScreenHeight();
+    return (fb && sw > 0 && sh > 0) ? fb : nullptr;
+}
+
+static DisplayConfig HdRetroDisplayCfg(int sw, int sh, int cw, int ch, bool hiRes)
+{
+    DisplayConfig c = g_disp;
+    if (c.mode == 1) {
+        // 整数倍模式下，若源经过高清放大或窗口仅够 1× 且留黑过大（如 320×240 在 512×768 窗口或 PS1 640×480），
+        // 自动退回等比铺满，彻底消除大片黑边并保持真实宽高比。
+        const bool tightInt = (sw > cw || sh > ch) ||
+                              (cw / sw < 2 && cw > sw * 5 / 4) ||
+                              (ch / sh < 2 && ch > sh * 5 / 4);
+        if (hiRes || tightInt) c.mode = 0;
+    }
+    if (hiRes && c.filter == 0) {
+        int ox = 0, oy = 0, ow = 0, oh = 0;
+        DisplayFitRect(sw, sh, cw, ch, c, &ox, &oy, &ow, &oh);
+        if (ow > 0 && oh > 0 && ((ow % sw) != 0 || (oh % sh) != 0)) {
+            c.filter = 1;
+        }
+    }
+    return c;
+}
+
 static DisplayConfig HdDisplayCfg(int clientW = 0, int clientH = 0)
 {
     DisplayConfig c = g_disp;
@@ -1498,6 +1558,46 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         case WM_KEYDOWN:
             // ★ 第 67 轮：有外壳面板时 Esc 由 UI 状态机用于"关面板"，不退出程序
             if (wp == VK_ESCAPE && g_page == PAGE_NONE) { g_running = false; PostQuitMessage(0); }
+            if ((GetKeyState(VK_CONTROL) < 0) && ((lp & ((LPARAM)1 << 30)) == 0) &&
+                !g_homeSearchMode && !g_cheatSearchMode && g_cheatEditMode == 0 && !g_setSearch) {
+                if (wp == 'H') {
+                    if (g_core && !strcmp(g_core->CoreName(), "nds")) {
+                        const int cur = yeng::GetNdsHdScale();
+                        const int next = (cur >= 1 && cur < 4) ? (cur + 1) : 1;
+                        yeng::SetNdsHdScale(next);
+                        g_artRaisedScale = false;
+                        g_disp.ndsHdScale = yeng::GetNdsHdScale();
+                        InvalidateSettingsRowsCache();
+                        char buf[64];
+                        snprintf(buf, sizeof(buf), "NDS HD: %dx", g_disp.ndsHdScale);
+                        SetWinOsd(buf);
+                        LOGI("热键: Ctrl+H ⇒ NDS 高清倍率 %dx", g_disp.ndsHdScale);
+                    } else {
+                        g_retroHdScale = (g_retroHdScale >= 1 && g_retroHdScale < 4) ? (g_retroHdScale + 1) : 1;
+                        char buf[64];
+                        snprintf(buf, sizeof(buf), "Retro HD: %dx", g_retroHdScale);
+                        SetWinOsd(buf);
+                        LOGI("热键: Ctrl+H ⇒ Retro HD 倍率 %dx", g_retroHdScale);
+                    }
+                    return 0;
+                }
+                if (wp == 'G') {
+                    const bool on = !(yeng::GetGbaColorCorrection() || yeng::GetGbColorCorrection());
+                    yeng::SetGbaColorCorrection(on);
+                    yeng::SetGbColorCorrection(on);
+                    SetWinOsd(on ? "LCD Color: ON" : "LCD Color: OFF");
+                    LOGI("热键: Ctrl+G ⇒ GBA/GBC LCD 色彩校正 %s", on ? "开" : "关");
+                    return 0;
+                }
+                if (wp == 'P') {
+                    const int cur = yeng::GetPsxGpuScale();
+                    const int next = (cur == 2) ? 1 : 2;
+                    yeng::SetPsxGpuScale(next);
+                    SetWinOsd(next == 2 ? "PS1 3D: 2x (640x480)" : "PS1 3D: 1x (320x240)");
+                    LOGI("热键: Ctrl+P ⇒ PS1 内部 3D 分辨率 %s", next == 2 ? "2x (640x480)" : "1x (320x240)");
+                    return 0;
+                }
+            }
             return 0;
         case WM_SIZE:
             g_homeDirty = true;
@@ -1824,6 +1924,7 @@ enum SetRow {
 static bool g_autoSaveOnExit = true;   // ★ 第 130 轮：退出自动存档（默认开，可在面板关）
 static SettingsRow g_setRows[SET_COUNT];
 static int         g_setRowCount = 0;
+static void InvalidateSettingsRowsCache() { g_setRowCount = 0; }
 static void CopyValue(char* dst, size_t n, const char* s)
 {
     snprintf(dst, n, "%s", s ? s : "");
@@ -2318,10 +2419,12 @@ static void LibraryKeys()
         return;
     }
     if (KeyEdge('O') && g_keyNow[VK_CONTROL]) { LibraryAction(HomeAdd); return; }
-    const int commands[][2] = {{'H',HomeArt},{'O',HomeSecond},{'F',HomeStar},{'S',HomeSort},
-                               {'K',HomeCore},{'R',HomeScan},{'G',HomeTags}};
-    for (const auto& cmd : commands) {
-        if (KeyEdge(cmd[0])) { LibraryAction(cmd[1]); return; }
+    if (!g_keyNow[VK_CONTROL]) {
+        const int commands[][2] = {{'H',HomeArt},{'O',HomeSecond},{'F',HomeStar},{'S',HomeSort},
+                                   {'K',HomeCore},{'R',HomeScan},{'G',HomeTags}};
+        for (const auto& cmd : commands) {
+            if (KeyEdge(cmd[0])) { LibraryAction(cmd[1]); return; }
+        }
     }
     if (KeyEdge(VK_RETURN) && !g_keyNow[VK_MENU]) PlayLibrarySelection();
 }
@@ -4012,9 +4115,37 @@ static bool RenderHdGameFrame()
     return true;
 }
 
+static bool RenderRetroHdFrame()
+{
+    if (!HdRetroView()) return false;
+    const bool psxHiRes = g_core && !strcmp(g_core->CoreName(), "psx") && yeng::GetPsxGpuScale() == 2;
+    if (g_inTestMode && g_retroHdScale <= 1 && !psxHiRes) return false;
+    int sw = 0, sh = 0;
+    const uint16_t* src = GetRetroSourceFb(sw, sh);
+    if (!src || sw <= 0 || sh <= 0) return false;
+    static std::vector<uint16_t> s_shotUpBuf;
+    const int effScale = (sw > 400 && g_retroHdScale > 2) ? 2 : g_retroHdScale;
+    if (effScale > 1) {
+        const int uw = sw * effScale;
+        const int uh = sh * effScale;
+        s_shotUpBuf.resize((size_t)uw * (size_t)uh);
+        yhd::Upscale565(src, sw, sh, effScale, s_shotUpBuf.data());
+        src = s_shotUpBuf.data();
+        sw = uw;
+        sh = uh;
+    }
+    if (!EnsureHdSurface(sw, sh) || !g_hdBits) return false;
+    DisplayConfig exact = g_disp;
+    exact.mode = 0;
+    exact.filter = 0;
+    DisplayBlitRgb565Direct(g_hdBits, sw, sh, src, sw, sh, exact, 0);
+    return true;
+}
+
 static CanvasFrame RenderCanvasFrame()
 {
     if (RenderHdGameFrame()) return {g_hdBits, g_hdW, g_hdH, true};
+    if (RenderRetroHdFrame()) return {g_hdBits, g_hdW, g_hdH, true};
     RenderBackBuffer();
     return {g_backBits, 512, 768, false};
 }
@@ -4105,7 +4236,44 @@ static void PresentScreens(HWND hwnd, float dtMs, const CanvasFrame& frame)
         } else {
             g_homeDirty = true;
             g_homeHover = HomeNone;
-            DisplayBlit(canvas, canvasW, canvasH, pBits, cw, ch, frame.hd ? HdDisplayCfg(cw, ch) : g_disp);
+            if (g_page == PAGE_NONE && HdRetroView()) {
+                int sw = 0, sh = 0;
+                const uint16_t* src = GetRetroSourceFb(sw, sh);
+                if (src && sw > 0 && sh > 0) {
+                    static std::vector<uint16_t> s_retroUpBuf;
+                    const int effScale = (sw > 400 && g_retroHdScale > 2) ? 2 : g_retroHdScale;
+                    if (effScale > 1) {
+                        const int uw = sw * effScale;
+                        const int uh = sh * effScale;
+                        s_retroUpBuf.resize((size_t)uw * (size_t)uh);
+                        yhd::Upscale565(src, sw, sh, effScale, s_retroUpBuf.data());
+                        src = s_retroUpBuf.data();
+                        sw = uw;
+                        sh = uh;
+                    }
+                    const bool isHiRes = (effScale > 1) ||
+                                         (g_core && !strcmp(g_core->CoreName(), "psx") && yeng::GetPsxGpuScale() == 2);
+                    const DisplayConfig retroCfg = HdRetroDisplayCfg(sw, sh, cw, ch, isHiRes);
+                    DisplayBlitRgb565Direct(pBits, cw, ch, src, sw, sh, retroCfg, 0);
+                } else {
+                    memset(pBits, 0, (size_t)cw * (size_t)ch * sizeof(u32));
+                }
+            } else if (canvas && canvasW > 0 && canvasH > 0) {
+                DisplayBlit(canvas, canvasW, canvasH, pBits, cw, ch, frame.hd ? HdDisplayCfg(cw, ch) : g_disp);
+            } else {
+                memset(pBits, 0, (size_t)cw * (size_t)ch * sizeof(u32));
+            }
+            if (!g_osdMsg.empty() && GetTickCount64() < g_osdUntilTick) {
+                const int pillW = (cw > 320) ? 276 : (cw - 24);
+                if (pillW > 60) {
+                    RECT prc = { 12, 12, 12 + pillW, 42 };
+                    HBRUSH br = CreateSolidBrush(RGB(14, 20, 30));
+                    FillRect(pDC, &prc, br);
+                    DeleteObject(br);
+                    HdTextUtf8(pDC, 22, 12, 12 + pillW - 10, 30, g_osdMsg.c_str(), 0x00F2F6FCu, 15, FW_SEMIBOLD, 0);
+                    GdiFlush();
+                }
+            }
         }
         // The real client buffer after scaling, even if DWM suppresses PrintWindow.
         if (checkHome) {
@@ -6879,6 +7047,7 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
         testMode = true;
         LOGI("--ui-shot 隐含测试模式：运行 %d 帧", testFrames);
     }
+    g_inTestMode = testMode;
     // ★ 第 74 轮：记忆库的**离线**操作（不载 ROM、不起模拟、不开窗口）⇒ 这就是"跨会话检索"
     //   用户要求"长期记忆机制"：上次扫描+验证得到的结论，这次开机直接查，不必重跑一局。
     //   只要没同时要求跑模拟（--test/--ui-shot/--mem-add/--mem-check）就走这条快路。
@@ -7067,6 +7236,20 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
                             const u32 r = (c >> 11) & 31, g2 = (c >> 5) & 63, b = c & 31;
                             bmp[(size_t)(s * H + y) * W + x] = 0xFF000000u | ((r * 255 / 31) << 16) | ((g2 * 255 / 63) << 8) | (b * 255 / 31);
                         }
+                    }
+                    hdFilled = true;
+                }
+            }
+            if (!hdFilled && !strcmp(core->CoreName(), "psx") && yeng::GetPsxGpuScale() == 2) {
+                int hw = 0, hh = 0;
+                const u16* hfb = PsxGetHiResFb(hw, hh);
+                if (hfb && hw > 0 && hh > 0) {
+                    W = hw; H = hh; nS = 1;
+                    bmp.assign((size_t)W * (size_t)H, 0xFF000000u);
+                    for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+                        const u16 c = hfb[(size_t)y * (size_t)W + (size_t)x];
+                        const u32 r = (c >> 11) & 31, g2 = (c >> 5) & 63, b = c & 31;
+                        bmp[(size_t)y * (size_t)W + (size_t)x] = 0xFF000000u | ((r * 255 / 31) << 16) | ((g2 * 255 / 63) << 8) | (b * 255 / 31);
                     }
                     hdFilled = true;
                 }
@@ -8188,8 +8371,15 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
         g_recordPath.clear();
     }
     if (!noAudio) { AudioInit(); if (g_hwo) waveOutSetVolume(g_hwo, ((DWORD)g_volume * 0xFFFF / 100) * 0x10001); }
-    ULONGLONG last = GetTickCount64();
-    const ULONGLONG t0 = last;
+    const bool hiResTimer = (timeBeginPeriod(1) == TIMERR_NOERROR);
+    LARGE_INTEGER qpcFreqLI{};
+    QueryPerformanceFrequency(&qpcFreqLI);
+    const double qpcFreq = (qpcFreqLI.QuadPart > 0) ? (double)qpcFreqLI.QuadPart : 1000.0;
+    LARGE_INTEGER qpcStartLI{};
+    QueryPerformanceCounter(&qpcStartLI);
+    int64_t qpcLastFrame = qpcStartLI.QuadPart;
+    int64_t qpcNextDeadline = qpcStartLI.QuadPart;
+    const ULONGLONG t0 = GetTickCount64();
     MSG msg;
     while (g_running) {
         if (exitAfterMs > 0 && GetTickCount64() - t0 >= (ULONGLONG)exitAfterMs) {
@@ -8202,15 +8392,38 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        ULONGLONG now = GetTickCount64();
-        // ★ 第 71 轮：速度倍率 ⇒ 帧周期 16ms/speed（4x 时约 4ms/帧；受 CPU 上限约束）
+        // ★ 第 71 轮：速度倍率 ⇒ 精准 QPC 60Hz 节拍（消除 15.6ms GetTickCount64 / Sleep(16) 漂移）
         int interval = FrameIntervalMs(g_turbo, g_speed);   // ★ 第 136 轮：快进 = 不限速
-        // ★ 第 236 轮：帧率限制（快进时不受限）；0 = 保持原有 16ms/speed 口径
+        // ★ 第 236 轮：帧率限制（快进时不受限）；0 = 保持精准 60Hz / speed 口径
         if (!g_turbo && g_disp.fpsLimit > 0) interval = DisplayFrameIntervalMs(g_disp.fpsLimit);
         if (g_playActive) interval = (g_playSpeed > 0) ? (16 / g_playSpeed) : 16;   // ★ 第 242 轮：回放倍速
-        if (now - last >= (ULONGLONG)interval) {
-            float dtMs = (float)(now - last);
-            last = now;
+        double targetMs = 0.0;
+        if (!g_turbo) {
+            if (g_playActive) {
+                targetMs = (1000.0 / 60.0) / (double)(g_playSpeed > 0 ? g_playSpeed : 1);
+            } else if (g_disp.fpsLimit > 0) {
+                targetMs = 1000.0 / (double)g_disp.fpsLimit;
+            } else {
+                const double spd = (g_speed > 0.f) ? (double)g_speed : 1.0;
+                targetMs = (1000.0 / 60.0) / spd;
+            }
+        }
+        LARGE_INTEGER qpcNowLI{};
+        QueryPerformanceCounter(&qpcNowLI);
+        const int64_t qpcNow = qpcNowLI.QuadPart;
+        const int64_t targetTicks = (targetMs > 0.0) ? (int64_t)(targetMs * qpcFreq / 1000.0) : 0;
+        if (targetTicks == 0 || qpcNow >= qpcNextDeadline) {
+            const float dtMs = (float)((double)(qpcNow - qpcLastFrame) * 1000.0 / qpcFreq);
+            qpcLastFrame = qpcNow;
+            if (targetTicks > 0) {
+                qpcNextDeadline += targetTicks;
+                if (qpcNow - qpcNextDeadline > targetTicks * 2) {
+                    qpcNextDeadline = qpcNow + targetTicks;
+                }
+            } else {
+                qpcNextDeadline = qpcNow;
+            }
+            const ULONGLONG now = GetTickCount64();
             // ★ 第 127 轮：掉帧统计。帧间隔是 interval，若这次等了 3 个间隔才跑到，
             //   说明有 2 帧根本没画出来（不是"慢一点"，是丢帧）。HUD 与退出日志都用这个数。
             {
@@ -8219,12 +8432,13 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
                 g_framesDrawn++;
             }
             if (dtMs > 0.1f) g_fps = FpsFromMs((double)dtMs, g_speed);   // 折算成"游戏帧率"
-            {   // 标题栏 fps（每秒刷新）
+            {   // 标题栏 fps（每秒刷新，或热键切换时立刻刷新）
                 static ULONGLONG titleT = 0;
-                if (now - titleT >= 1000) {
+                if (g_titleForceRefresh || now - titleT >= 1000) {
                     titleT = now;
-                    wchar_t t[224];
-                    wchar_t ps[96]; ps[0] = 0;
+                    g_titleForceRefresh = false;
+                    wchar_t t[384];
+                    wchar_t ps[160]; ps[0] = 0;
                     if (g_playActive) {
                         // ★ 第 434 轮：进度后面带"这一帧按了什么"
                         std::string ins = "无输入";
@@ -8234,13 +8448,24 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
                         }
                         wchar_t insW[96] = L"";
                         MultiByteToWideChar(CP_UTF8, 0, ins.c_str(), -1, insW, 96);
-                        swprintf(ps, 96, L"  回放 %zu/%zu%s [%s]", g_playPos, g_play.Inputs().size(),
+                        swprintf(ps, 160, L"  回放 %zu/%zu%s [%s]", g_playPos, g_play.Inputs().size(),
                                  g_playPaused ? L" 暂停" : L"", insW);
                     }
-                    if (g_disp.frameStats) {   // ★ 第 244 轮：非黑%/颜色数/哈希（1 秒更新一次）
+                    if (g_disp.frameStats && g_backBits) {   // ★ 第 244 轮：非黑%/颜色数/哈希（1 秒更新一次）
                         FrameStatsInfo fsi;
                         DisplayFrameStats(g_backBits, 512, 768, &fsi);
-                        swprintf(ps + wcslen(ps), 96 - wcslen(ps), L"  非黑%d%% 色%d #%08X", fsi.nonBlackPct, fsi.colors, fsi.hash);
+                        const size_t pl = wcslen(ps);
+                        if (pl + 1 < 160)
+                            swprintf(ps + pl, 160 - pl, L"  非黑%d%% 色%d #%08X", fsi.nonBlackPct, fsi.colors, fsi.hash);
+                    }
+                    if (!g_osdMsg.empty() && now < g_osdUntilTick) {
+                        wchar_t osdW[64] = L"";
+                        MultiByteToWideChar(CP_UTF8, 0, g_osdMsg.c_str(), -1, osdW, 64);
+                        const size_t pl = wcslen(ps);
+                        if (pl + 1 < 160) swprintf(ps + pl, 160 - pl, L" · %ls", osdW);
+                    } else if (g_core && g_core->ScreenCount() == 1 && g_retroHdScale > 1) {
+                        const size_t pl = wcslen(ps);
+                        if (pl + 1 < 160) swprintf(ps + pl, 160 - pl, L" · HD %dx", g_retroHdScale);
                     }
                     // ★ 第 247 轮：标题栏带 ROM 名与核名（一眼确认现在跑的是哪个）
                      wchar_t gameW[96] = L"(未载入)";
@@ -8254,7 +8479,7 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
                      }
                      wchar_t coreW[32] = L"-";
                      if (g_core) MultiByteToWideChar(CP_UTF8, 0, g_core->CoreName(), -1, coreW, 32);
-                     swprintf(t, 224, L"%ls · %ls  [%.0f fps ×%.2g%ls%ls%ls]", gameW, coreW, (double)g_fps, g_speed,
+                     swprintf(t, 384, L"%ls · %ls  [%.0f fps ×%.2g%ls%ls%ls]", gameW, coreW, (double)g_fps, g_speed,
                              g_fullscreen ? L"  全屏" : L"", g_replayRec.Recording() ? L"  ● REC" : L"", ps);
                     SetWindowTextW(g_hwnd, g_page == PAGE_HOME ? L"Y · 游戏库" : t);
                 }
@@ -8380,7 +8605,7 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
                 if (g_emuMsMax < g_emuMs) g_emuMsMax = g_emuMs;
                 g_emuUsSum += us;
             }
-            const CanvasFrame frame = (g_page == PAGE_HOME && !g_disp.burstEvery)
+            const CanvasFrame frame = ((g_page == PAGE_HOME || HdRetroView()) && !g_disp.burstEvery)
                 ? CanvasFrame{nullptr, 0, 0, false} : RenderCanvasFrame();
             PresentScreens(g_hwnd, dtMs, frame);
             if (g_disp.vsync) VsyncWait();      // ★ 第 236 轮：与桌面合成器同步
@@ -8438,9 +8663,17 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
                   FlushDesktopBattery(g_core, g_curRomPath, false);
               } }
         } else {
-            Sleep(1);
+            const double remMs = (double)(qpcNextDeadline - qpcNow) * 1000.0 / qpcFreq;
+            if (remMs > 2.0) {
+                Sleep((DWORD)(remMs - 1.5));
+            } else if (remMs > 0.5) {
+                Sleep(1);
+            } else {
+                YieldProcessor();
+            }
         }
     }
+    if (hiResTimer) timeEndPeriod(1);
     // ★ 第 139 轮：退出时把录像落盘（录的是输入，文件很小）
     if (g_replayRec.Recording()) {
         g_replayRec.Stop();

@@ -34,6 +34,8 @@
 
 #if __has_include(<SDL2/SDL.h>)
 #define YCORE_HAVE_SDL2 1
+#include "core/psx_gpu.h"
+#include "core/retro_hd.h"
 #include <SDL2/SDL.h>
 #endif
 
@@ -174,6 +176,7 @@ struct ScreenTex {
     int w = 0;
     int h = 0;
     bool linear = false;
+    std::vector<uint16_t> scratch;
 
     void Destroy()
     {
@@ -181,28 +184,69 @@ struct ScreenTex {
         w = h = 0;
     }
 
-    bool Update(SDL_Renderer* ren, const uint16_t* fb, int nw, int nh, bool wantLinear)
+    bool Update(SDL_Renderer* ren, const uint16_t* fb, int nw, int nh, bool wantLinear, int upscale = 1)
     {
         if (!ren || !fb || nw <= 0 || nh <= 0) return false;
-        if (!tex || w != nw || h != nh || linear != wantLinear) {
+        int effScale = 1;
+        if (upscale > 1) {
+            effScale = (nw > 400 && upscale > 2) ? 2 : std::clamp(upscale, 1, 4);
+        }
+        const int tw = nw * effScale;
+        const int th = nh * effScale;
+        if (!tex || w != tw || h != th || linear != wantLinear) {
             Destroy();
             SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, wantLinear ? "1" : "0");
-            tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, nw, nh);
+            tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, tw, th);
             if (!tex) return false;
-            w = nw; h = nh; linear = wantLinear;
+            w = tw; h = th; linear = wantLinear;
         }
-        return SDL_UpdateTexture(tex, nullptr, fb, nw * (int)sizeof(uint16_t)) == 0;
+        void* pixels = nullptr;
+        int pitch = 0;
+        if (SDL_LockTexture(tex, nullptr, &pixels, &pitch) != 0 || !pixels) return false;
+        const int rowBytes = tw * (int)sizeof(uint16_t);
+        if (effScale <= 1) {
+            if (pitch == rowBytes) {
+                std::memcpy(pixels, fb, (size_t)rowBytes * (size_t)th);
+            } else {
+                auto* dstBytes = static_cast<uint8_t*>(pixels);
+                for (int y = 0; y < th; ++y) {
+                    std::memcpy(dstBytes + (size_t)y * (size_t)pitch,
+                                fb + (size_t)y * (size_t)tw, (size_t)rowBytes);
+                }
+            }
+        } else if (pitch == rowBytes) {
+            yhd::Upscale565(fb, nw, nh, effScale, static_cast<uint16_t*>(pixels));
+        } else {
+            scratch.resize((size_t)tw * (size_t)th);
+            yhd::Upscale565(fb, nw, nh, effScale, scratch.data());
+            auto* dstBytes = static_cast<uint8_t*>(pixels);
+            for (int y = 0; y < th; ++y) {
+                std::memcpy(dstBytes + (size_t)y * (size_t)pitch,
+                            scratch.data() + (size_t)y * (size_t)tw, (size_t)rowBytes);
+            }
+        }
+        SDL_UnlockTexture(tex);
+        return true;
     }
 };
 
 void ComputeDualRects(int winW, int winH, int w0, int h0, bool hasS1, int w1, int h1,
-                      bool sideBySide, SDL_Rect& r0, SDL_Rect& r1)
+                      bool sideBySide, bool integerScale, SDL_Rect& r0, SDL_Rect& r1)
 {
     r0 = { 0, 0, 0, 0 };
     r1 = { 0, 0, 0, 0 };
     if (winW <= 0 || winH <= 0 || w0 <= 0 || h0 <= 0) return;
 
     if (!hasS1 || w1 <= 0 || h1 <= 0) {
+        if (integerScale) {
+            const int k = std::min(winW / w0, winH / h0);
+            if (k >= 1) {
+                const int dw = w0 * k;
+                const int dh = h0 * k;
+                r0 = { (winW - dw) / 2, (winH - dh) / 2, dw, dh };
+                return;
+            }
+        }
         const double s = std::min((double)winW / (double)w0, (double)winH / (double)h0);
         const int dw = std::max(1, (int)(w0 * s));
         const int dh = std::max(1, (int)(h0 * s));
@@ -211,9 +255,20 @@ void ComputeDualRects(int winW, int winH, int w0, int h0, bool hasS1, int w1, in
     }
 
     if (sideBySide) {
-        const double totalW = (double)(w0 + w1);
-        const double maxH = (double)std::max(h0, h1);
-        const double s = std::min((double)winW / totalW, (double)winH / maxH);
+        const int totalWi = w0 + w1;
+        const int maxHi = std::max(h0, h1);
+        if (integerScale) {
+            const int k = std::min(winW / totalWi, winH / maxHi);
+            if (k >= 1) {
+                const int dw0 = w0 * k, dh0 = h0 * k;
+                const int dw1 = w1 * k, dh1 = h1 * k;
+                const int ox = (winW - (dw0 + dw1)) / 2;
+                r0 = { ox, (winH - dh0) / 2, dw0, dh0 };
+                r1 = { ox + dw0, (winH - dh1) / 2, dw1, dh1 };
+                return;
+            }
+        }
+        const double s = std::min((double)winW / (double)totalWi, (double)winH / (double)maxHi);
         const int dw0 = std::max(1, (int)(w0 * s));
         const int dh0 = std::max(1, (int)(h0 * s));
         const int dw1 = std::max(1, (int)(w1 * s));
@@ -222,9 +277,20 @@ void ComputeDualRects(int winW, int winH, int w0, int h0, bool hasS1, int w1, in
         r0 = { ox, (winH - dh0) / 2, dw0, dh0 };
         r1 = { ox + dw0, (winH - dh1) / 2, dw1, dh1 };
     } else {
-        const double maxW = (double)std::max(w0, w1);
-        const double totalH = (double)(h0 + h1);
-        const double s = std::min((double)winW / maxW, (double)winH / totalH);
+        const int maxWi = std::max(w0, w1);
+        const int totalHi = h0 + h1;
+        if (integerScale) {
+            const int k = std::min(winW / maxWi, winH / totalHi);
+            if (k >= 1) {
+                const int dw0 = w0 * k, dh0 = h0 * k;
+                const int dw1 = w1 * k, dh1 = h1 * k;
+                const int oy = (winH - (dh0 + dh1)) / 2;
+                r0 = { (winW - dw0) / 2, oy, dw0, dh0 };
+                r1 = { (winW - dw1) / 2, oy + dh0, dw1, dh1 };
+                return;
+            }
+        }
+        const double s = std::min((double)winW / (double)maxWi, (double)winH / (double)totalHi);
         const int dw0 = std::max(1, (int)(w0 * s));
         const int dh0 = std::max(1, (int)(h0 * s));
         const int dw1 = std::max(1, (int)(w1 * s));
@@ -242,12 +308,14 @@ void PrintUsage()
         "Usage:\n"
         "  ycore-sdl [--core <id>] [--rom] <file(.nds/.gba/.gb/.nes/.sfc/.md/.zip/.7z/...)>\n"
         "            [--hd-scale <1..6>] [--hd-dir <dir>] [--layout vertical|horizontal]\n"
-        "            [--fullscreen] [--no-audio]\n"
+        "            [--retro-hd <1..4>] [--lcd-color] [--integer-scale]\n"
+        "            [--psx-scale <1|2>] [--psx-aa] [--fullscreen] [--no-audio]\n"
         "\nHotkeys:\n"
         "  Arrows/W/D: D-Pad   X/Z/S/A: A/B/X/Y   Q/E: L/R   Enter/RShift: Start/Select\n"
-        "  Mouse on NDS bottom screen: Touch   F2: Dual layout   F3: NDS HD scale\n"
-        "  F4: Filter   F5/F7: Save/Load state   1-5: Slot   Backspace: Rewind\n"
-        "  Tab: Fast-forward   Space: Pause   M: Mute   F6(hold): NDS Mic   F9: NDS Lid\n"
+        "  Mouse on NDS bottom screen: Touch   F2: Dual layout   F3: Retro HD / NDS HD\n"
+        "  F4: LCD color (Shift+F4: Filter)    F5/F7: Save/Load state   1-5: Slot\n"
+        "  F8: Integer scale   F10: PS1 2x 3D  Backspace: Rewind   Tab: Fast-forward\n"
+        "  Space: Pause   M: Mute   F6(hold): NDS Mic   F9: NDS Lid\n"
         "  F11/Alt+Enter: Fullscreen   F12: Screenshot   Ctrl+R: Reset   Esc: Quit\n");
 }
 
@@ -259,6 +327,11 @@ int main(int argc, char** argv)
     std::string coreArg;
     std::string hdDir = "nds-hd";
     int hdScale = 1;
+    int retroHd = 1;
+    int psxScale = 1;
+    bool lcdColor = false;
+    bool integerScale = false;
+    bool psxAa = false;
     bool sideBySide = false;
     bool fullscreen = false;
     bool noAudio = false;
@@ -270,6 +343,11 @@ int main(int argc, char** argv)
         if (a == "--core" && i + 1 < argc) { coreArg = argv[++i]; continue; }
         if (a == "--hd-dir" && i + 1 < argc) { hdDir = argv[++i]; continue; }
         if (a == "--hd-scale" && i + 1 < argc) { hdScale = std::atoi(argv[++i]); continue; }
+        if (a == "--retro-hd" && i + 1 < argc) { retroHd = std::clamp(std::atoi(argv[++i]), 1, 4); continue; }
+        if (a == "--lcd-color") { lcdColor = true; continue; }
+        if (a == "--integer-scale") { integerScale = true; continue; }
+        if (a == "--psx-scale" && i + 1 < argc) { psxScale = (std::atoi(argv[++i]) == 2) ? 2 : 1; continue; }
+        if (a == "--psx-aa") { psxAa = true; continue; }
         if (a == "--layout" && i + 1 < argc) { sideBySide = (std::string(argv[++i]) == "horizontal"); continue; }
         if (a == "--fullscreen") { fullscreen = true; continue; }
         if (a == "--no-audio") { noAudio = true; continue; }
@@ -298,11 +376,22 @@ int main(int argc, char** argv)
     }
 
     const bool isNds = (std::string(yeng::CoreName()) == "nds");
+    const bool isPsx = (std::string(yeng::CoreName()) == "psx");
     if (isNds) {
         ndshd::ConfigureRoot(hdDir);
         const int loadedTiles = ndshd::LoadPack(hdDir);
         if (loadedTiles > 0 && hdScale <= 1) hdScale = 3;
         if (hdScale > 1) yeng::SetNdsHdScale(hdScale);
+    }
+    if (lcdColor) {
+        yeng::SetGbaColorCorrection(true);
+        yeng::SetGbColorCorrection(true);
+    }
+    if (psxScale == 2) {
+        yeng::SetPsxGpuScale(2);
+    }
+    if (psxAa) {
+        g_gpu.aaOn = true;
     }
 
     // Enable ring-buffer rewind (~9 seconds at 60 fps, 64 MiB max).
@@ -380,7 +469,10 @@ int main(int argc, char** argv)
     uint64_t fpsFrames = 0;
     double fpsShown = 60.0;
     uint64_t lastFpsTick = SDL_GetPerformanceCounter();
-    const double perfFreq = (double)SDL_GetPerformanceFrequency();
+    const uint64_t perfFreqInt = SDL_GetPerformanceFrequency();
+    const double perfFreq = (perfFreqInt > 0) ? (double)perfFreqInt : 1000.0;
+    const uint64_t targetFrameTicks = (uint64_t)(perfFreq / 60.0 + 0.5);
+    uint64_t nextFrameTick = SDL_GetPerformanceCounter();
     std::string toast;
     uint64_t toastUntilTick = 0;
 
@@ -394,7 +486,6 @@ int main(int argc, char** argv)
     };
 
     while (running) {
-        const uint64_t frameStart = SDL_GetPerformanceCounter();
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             switch (e.type) {
@@ -447,16 +538,35 @@ int main(int argc, char** argv)
                 } else if (sym == SDLK_F2 && hasS1) {
                     sideBySide = !sideBySide;
                     setToast(sideBySide ? "Layout: Horizontal" : "Layout: Vertical");
-                } else if (sym == SDLK_F3 && isNds) {
-                    static const int kScales[] = { 1, 2, 3, 4, 6 };
-                    int cur = yeng::GetNdsHdScale();
-                    int next = 1;
-                    for (int k = 0; k < 5; ++k) if (kScales[k] == cur) { next = kScales[(k + 1) % 5]; break; }
-                    yeng::SetNdsHdScale(next);
-                    setToast("NDS HD: " + std::to_string(next) + "x");
+                } else if (sym == SDLK_F3) {
+                    if (isNds) {
+                        static const int kScales[] = { 1, 2, 3, 4, 6 };
+                        int cur = yeng::GetNdsHdScale();
+                        int next = 1;
+                        for (int k = 0; k < 5; ++k) if (kScales[k] == cur) { next = kScales[(k + 1) % 5]; break; }
+                        yeng::SetNdsHdScale(next);
+                        setToast("NDS HD: " + std::to_string(next) + "x");
+                    } else {
+                        retroHd = (retroHd % 4) + 1;
+                        setToast("Retro HD: " + std::to_string(retroHd) + "x");
+                    }
                 } else if (sym == SDLK_F4) {
-                    linearFilter = !linearFilter;
-                    setToast(linearFilter ? "Filter: Linear" : "Filter: Nearest");
+                    if (e.key.keysym.mod & KMOD_SHIFT) {
+                        linearFilter = !linearFilter;
+                        setToast(linearFilter ? "Filter: Linear" : "Filter: Nearest");
+                    } else {
+                        lcdColor = !lcdColor;
+                        yeng::SetGbaColorCorrection(lcdColor);
+                        yeng::SetGbColorCorrection(lcdColor);
+                        setToast(lcdColor ? "LCD Color: ON" : "LCD Color: OFF");
+                    }
+                } else if (sym == SDLK_F8) {
+                    integerScale = !integerScale;
+                    setToast(integerScale ? "Scale: Integer" : "Scale: Aspect Fit");
+                } else if (sym == SDLK_F10) {
+                    const int nextScale = (yeng::GetPsxGpuScale() == 2) ? 1 : 2;
+                    yeng::SetPsxGpuScale(nextScale);
+                    setToast(nextScale == 2 ? "PS1 3D: 2x (640x480)" : "PS1 3D: 1x (320x240)");
                 } else if (sym == SDLK_F5) {
                     std::string blob;
                     if (yeng::SaveState(blob) && yandroid::AtomicWriteFile(
@@ -543,16 +653,25 @@ int main(int argc, char** argv)
         int cw0 = 0, ch0 = 0, cw1 = 0, ch1 = 0;
         const uint16_t* cfb0 = yeng::Screen(0, cw0, ch0);
         const uint16_t* cfb1 = hasS1 ? yeng::Screen(1, cw1, ch1) : nullptr;
+        const int upscale0 = (!hasS1 && !isNds) ? retroHd : 1;
+        const bool okTex0 = (cfb0 != nullptr) && tex[0].Update(ren, cfb0, cw0, ch0, linearFilter, upscale0);
+        const bool okTex1 = (cfb1 != nullptr) && tex[1].Update(ren, cfb1, cw1, ch1, linearFilter, 1);
+
         int winW = 0, winH = 0;
         SDL_GetRendererOutputSize(ren, &winW, &winH);
-        ComputeDualRects(winW, winH, cw0, ch0, cfb1 != nullptr, cw1, ch1, sideBySide, rect0, rect1);
+        const int dispW0 = okTex0 ? tex[0].w : cw0;
+        const int dispH0 = okTex0 ? tex[0].h : ch0;
+        const int dispW1 = okTex1 ? tex[1].w : cw1;
+        const int dispH1 = okTex1 ? tex[1].h : ch1;
+        ComputeDualRects(winW, winH, dispW0, dispH0, cfb1 != nullptr, dispW1, dispH1,
+                         sideBySide, integerScale, rect0, rect1);
 
         SDL_SetRenderDrawColor(ren, 8, 12, 18, 255);
         SDL_RenderClear(ren);
-        if (cfb0 && tex[0].Update(ren, cfb0, cw0, ch0, linearFilter)) {
+        if (okTex0) {
             SDL_RenderCopy(ren, tex[0].tex, nullptr, &rect0);
         }
-        if (cfb1 && tex[1].Update(ren, cfb1, cw1, ch1, linearFilter)) {
+        if (okTex1) {
             SDL_RenderCopy(ren, tex[1].tex, nullptr, &rect1);
         }
         SDL_RenderPresent(ren);
@@ -564,22 +683,44 @@ int main(int argc, char** argv)
             fpsShown = (double)fpsFrames / elapsed;
             fpsFrames = 0;
             lastFpsTick = now;
-            char title[256];
+            char title[320];
             const char* activeToast = (now < toastUntilTick && !toast.empty()) ? toast.c_str() : "";
+            std::string hdTag;
+            if (isNds) {
+                hdTag = " · HD " + std::to_string(yeng::GetNdsHdScale()) + "x";
+            } else {
+                if (isPsx && yeng::GetPsxGpuScale() == 2) hdTag += " · PS1 2x";
+                if (retroHd > 1) hdTag += " · RetroHD " + std::to_string(retroHd) + "x";
+                if (lcdColor) hdTag += " · LCD";
+                if (integerScale) hdTag += " · INT";
+            }
             std::snprintf(title, sizeof(title),
                           "Y-Emulator · %s · %.1f fps · Slot %d%s%s%s%s",
                           yeng::CoreName(), fpsShown, slot,
-                          isNds ? (" · HD " + std::to_string(yeng::GetNdsHdScale()) + "x").c_str() : "",
+                          hdTag.c_str(),
                           paused ? " · PAUSED" : "",
                           micHeld ? " · MIC" : "",
                           activeToast[0] ? (std::string(" · ") + activeToast).c_str() : "");
             SDL_SetWindowTitle(win, title);
         }
 
-        // Frame pacer fallback if VSync is disabled or running in a VM
-        const double frameMs = (double)(SDL_GetPerformanceCounter() - frameStart) * 1000.0 / perfFreq;
-        if (!fastFwdKey && !padFastFwd && frameMs < 16.0) {
-            SDL_Delay((Uint32)(16.0 - frameMs));
+        // Precision 60Hz frame pacer via SDL_GetPerformanceCounter / Frequency
+        if (!fastFwdKey && !padFastFwd) {
+            nextFrameTick += targetFrameTicks;
+            const uint64_t curTick = SDL_GetPerformanceCounter();
+            if (curTick < nextFrameTick) {
+                const double remMs = (double)(nextFrameTick - curTick) * 1000.0 / perfFreq;
+                if (remMs > 2.0) {
+                    SDL_Delay((Uint32)(remMs - 1.5));
+                }
+                while (SDL_GetPerformanceCounter() < nextFrameTick) {
+                    // Sub-ms finish for steady 60.00 Hz pacing
+                }
+            } else if (curTick - nextFrameTick > targetFrameTicks * 2u) {
+                nextFrameTick = curTick;
+            }
+        } else {
+            nextFrameTick = SDL_GetPerformanceCounter();
         }
     }
 

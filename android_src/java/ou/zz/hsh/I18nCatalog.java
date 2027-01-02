@@ -891,6 +891,14 @@ final class I18nCatalog {
         { "确定重置全部设置", "Reset All Settings?" },
         { "将清空全部画面、主题、虚拟按键布局、手柄映射与触摸校准设置并恢复出厂默认，不会删除您的游戏卡带与存档文件。", "Reset display, theme, pad layout, keymap, and touch calibration to defaults? Your ROMs and saves will NOT be deleted." },
         { "确定重置", "Reset Now" },
+        // GBA/GBC LCD 液晶校色与 PS1 3D 渲染倍率双语词条
+        { "GBA/GBC 液晶校色", "GBA/GBC LCD Color" },
+        { "GBA/GBC 液晶校色已开启", "GBA/GBC LCD color ON" },
+        { "GBA/GBC 液晶校色已关闭", "GBA/GBC LCD color OFF" },
+        { "PS1 3D 渲染倍率", "PS1 3D Render Scale" },
+        { "PS1 3D 渲染倍率：", "PS1 3D Render Scale: " },
+        { "原生 1× (320×240)", "Native 1x (320x240)" },
+        { "高清 2× (640×480)", "HD 2x (640x480)" },
     };
 
     static String translate(int lang, String cn) {

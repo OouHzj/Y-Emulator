@@ -29,6 +29,8 @@ final class DisplayOptionsHelper {
         boolean effectiveIntegerScale();
         int effectiveGbPalette();
         int effectiveFrameSkip();
+        boolean lcdColorEnabled();
+        int psxScale();
         boolean smooth120Enabled();
         boolean startupIntroEnabled();
         int currentSpeedMilli();
@@ -38,6 +40,8 @@ final class DisplayOptionsHelper {
         void onSelectIntegerScale(boolean on);
         void onSelectGbPalette(int pal);
         void onSelectFrameSkip(int mode);
+        void onSelectLcdColor(boolean on);
+        void onSelectPsxScale(int scale);
         void onSelectSmooth120(boolean on);
         void onSelectStartupIntro(boolean on);
         void onSelectFineSpeed(int milli);
@@ -78,6 +82,10 @@ final class DisplayOptionsHelper {
             case 3: return "固定跳 2 帧（极致省电）";
             default: return "关闭（满帧）";
         }
+    }
+
+    static String psxScaleLabel(int scale) {
+        return scale >= 2 ? "高清 2× (640×480)" : "原生 1× (320×240)";
     }
 
     static String fineSpeedLabel(int milli) {
@@ -255,7 +263,7 @@ final class DisplayOptionsHelper {
         note.setPadding(UiStyle.dp(dm, 2f), 0, UiStyle.dp(dm, 2f), UiStyle.dp(dm, 8f));
         root.addView(note);
 
-        // 1. 顶部 3 项可视化原地拨动开关（2 列 + 1 宽行）
+        // 1. 顶部 4 项可视化原地拨动开关（2x2 对称网格）
         final boolean[] intState = { host.effectiveIntegerScale() };
         final UiStyle.SwitchTile swInt = makeSwitch(act, th, dm, "整数缩放", "已开启", "已关闭",
                 intState, new ToggleCallback() {
@@ -283,6 +291,14 @@ final class DisplayOptionsHelper {
         swRow.addView(sw120.root, l2);
         root.addView(swRow);
 
+        final boolean[] lcdColorState = { host.lcdColorEnabled() };
+        final UiStyle.SwitchTile swLcdColor = makeSwitch(act, th, dm, "GBA/GBC 液晶校色", "已开启", "已关闭",
+                lcdColorState, new ToggleCallback() {
+            @Override public void onChange(boolean next) {
+                host.onSelectLcdColor(next);
+                host.toast(next ? host.t("GBA/GBC 液晶校色已开启") : host.t("GBA/GBC 液晶校色已关闭"));
+            }
+        });
         final boolean[] introState = { host.startupIntroEnabled() };
         final UiStyle.SwitchTile swIntro = makeSwitch(act, th, dm, "启动开屏动画", "已开启", "已关闭",
                 introState, new ToggleCallback() {
@@ -291,10 +307,19 @@ final class DisplayOptionsHelper {
                 host.toast(next ? host.t("已开启开屏动画") : host.t("已关闭开屏动画"));
             }
         });
-        LinearLayout.LayoutParams introLp = new LinearLayout.LayoutParams(
+        LinearLayout swRow2 = new LinearLayout(act);
+        swRow2.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams r2lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        introLp.topMargin = UiStyle.dp(dm, 6f);
-        root.addView(swIntro.root, introLp);
+        r2lp.topMargin = UiStyle.dp(dm, 6f);
+        LinearLayout.LayoutParams l3 = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        LinearLayout.LayoutParams l4 = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        l4.leftMargin = UiStyle.dp(dm, 6f);
+        swRow2.addView(swLcdColor.root, l3);
+        swRow2.addView(swIntro.root, l4);
+        root.addView(swRow2, r2lp);
 
         // 2. 游戏倍速 7 档直选芯片
         String[] speedLabels = new String[FINE_SPEEDS.length];
@@ -332,6 +357,18 @@ final class DisplayOptionsHelper {
             }
         });
         NdsToolsHelper.addHdHint(root, th, dm, host::t);
+
+        // 3c. PS1 3D 渲染倍率（原生 1× / 高清 2×）
+        String[] psxOpts = { host.t("原生 1× (320×240)"), host.t("高清 2× (640×480)") };
+        final int curPsxIdx = (host.psxScale() >= 2) ? 1 : 0;
+        final Button[] psxBtns = addChipGroup(root, act, th, dm, "PS1 3D 渲染倍率", psxOpts, 2, curPsxIdx,
+                new ChipCallback() {
+            @Override public void onSelect(int idx) {
+                int sc = (idx >= 1) ? 2 : 1;
+                host.onSelectPsxScale(sc);
+                host.toast(host.t("PS1 3D 渲染倍率：") + host.t(psxScaleLabel(sc)));
+            }
+        });
 
         // 4. 动态跳帧节能 4 档直选
         String[] skipOpts = { host.t("满帧"), host.t("智能"), host.t("跳1帧"), host.t("跳2帧") };
@@ -381,6 +418,8 @@ final class DisplayOptionsHelper {
                         .setPositiveButton(host.t("恢复默认"), new DialogInterface.OnClickListener() {
                             @Override public void onClick(DialogInterface d, int w) {
                                 host.onSelectIntegerScale(false);
+                                host.onSelectLcdColor(false);
+                                host.onSelectPsxScale(1);
                                 host.onSelectFineSpeed(1000);
                                 host.onSelectAspectMode(0);
                                 host.onSelectNds3dScale(1);
@@ -390,9 +429,13 @@ final class DisplayOptionsHelper {
                                 intState[0] = false;
                                 UiStyle.updateSwitchTile(swInt, false, host.t("已开启"), host.t("已关闭"),
                                         th.dark, th.fg, th.accent, dm);
+                                lcdColorState[0] = false;
+                                UiStyle.updateSwitchTile(swLcdColor, false, host.t("已开启"), host.t("已关闭"),
+                                        th.dark, th.fg, th.accent, dm);
                                 setChipSelection(speedBtns, 2, th, dm);
                                 setChipSelection(aspectBtns, 0, th, dm);
                                 setChipSelection(hdBtns, 0, th, dm);
+                                setChipSelection(psxBtns, 0, th, dm);
                                 setChipSelection(skipBtns, 0, th, dm);
                                 setChipSelection(gbBtns, 0, th, dm);
                                 setChipSelection(shaderBtns, 0, th, dm);
