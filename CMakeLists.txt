@@ -97,6 +97,7 @@ set(YCORE_SOURCES
     src/core/n64.cpp
     src/core/dos.cpp
     src/core/c64.cpp
+    src/core/ngp.cpp
     src/core/android_bridge.cpp
     src/core/audio_dsp.cpp
 )
@@ -160,5 +161,12 @@ if(BUILD_TESTING)
     )
     set_tests_properties(sample-nds-2d-input PROPERTIES
         PASS_REGULAR_EXPRESSION "\"hash\":\"115D4869CC0B3943\""
+    )
+    add_test(
+        NAME sample-ngp-color
+        COMMAND ycore-cli --core ngp --rom "${CMAKE_CURRENT_SOURCE_DIR}/samples/ngp-demo.ngc" --frames 20 --hash --json
+    )
+    set_tests_properties(sample-ngp-color PROPERTIES
+        PASS_REGULAR_EXPRESSION "\"hash\":\"B92AA9479C1B0D1B\""
     )
 endif()

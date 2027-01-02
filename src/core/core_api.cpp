@@ -30,6 +30,7 @@ MSX  g_msx;      // R1142：第十五核（MSX1）
 ZX   g_zx;       // R1181：第十六核（ZX Spectrum）
 WSC g_wsc;      // ★ 第 104 轮：第七核（WonderSwan Color 骨架）
 SFC g_sfc;      // ★ 第 106 轮：第八核（SFC / SNES）
+NGP g_ngp;      // 自研 Neo Geo Pocket / Color 核心
 
 static inline u16 C555to565(u16 v)          // CGB 调色板 555（bit0-4=R，同 GBA 约定）→ RGB565（GB fbC 口径）
 {
@@ -1237,6 +1238,60 @@ static bool EndsWithI(const std::string& s, const char* suf)
 static N64Core s_n64;   // ★ 第 159 轮：N64（单实例，与其他核一致）
 static DosCore s_dos;   // ★ 第 161 轮：DOS
 
+// ================= Neo Geo Pocket / Color（自研 TLCS-900H + Z80 + K2GE + T6W28）=================
+struct NgpCore : IEmulatorCore {
+    const char* CoreName() const override { return "ngp"; }
+    bool LoadROM(const std::string& p, std::string& e) override { return g_ngp.LoadROM(p, e); }
+    void Reset() override { g_ngp.Reset(); }
+    void RunFrame() override { g_ngp.RunFrame(); }
+    bool MemAccessible() const override { return true; }
+    u8   rd8(u32 a) override { return g_ngp.Rd8(a); }
+    void wr8(u32 a, u8 v) override { g_ngp.Wr8(a, v); }
+    u16  rd16(u32 a) override { return g_ngp.Rd16(a); }
+    void wr16(u32 a, u16 v) override { g_ngp.Wr16(a, v); }
+    u32  rd32(u32 a) override { return g_ngp.Rd32(a); }
+    void wr32(u32 a, u32 v) override { g_ngp.Wr32(a, v); }
+    int  ScreenWidth() const override { return NGP::kScreenW; }
+    int  ScreenHeight() const override { return NGP::kScreenH; }
+    const u16* GetScreen(int which) const override { return (which == 0) ? g_ngp.fb : nullptr; }
+    int  SampleRate() const override { return NGP::kSndRate; }
+    int  PopAudio(short* dst, int maxPairs) override {
+        int n = 0;
+        while (n < maxPairs && g_ngp.audio.rd != g_ngp.audio.wr) {
+            dst[n * 2 + 0] = g_ngp.audio.out[g_ngp.audio.rd * 2 + 0];
+            dst[n * 2 + 1] = g_ngp.audio.out[g_ngp.audio.rd * 2 + 1];
+            g_ngp.audio.rd = (g_ngp.audio.rd + 1) & 8191;
+            n++;
+        }
+        return n;
+    }
+    void SetInput(const InputState& in) override {
+        // NGPC $00B0 / $6F82 高有效：bit0=Up 1=Down 2=Left 3=Right 4=A 5=B 6=Option
+        u8 v = 0;
+        if (in.keymask & KEY_UP)     v |= 0x01u;
+        if (in.keymask & KEY_DOWN)   v |= 0x02u;
+        if (in.keymask & KEY_LEFT)   v |= 0x04u;
+        if (in.keymask & KEY_RIGHT)  v |= 0x08u;
+        if (in.keymask & KEY_A)      v |= 0x10u;
+        if (in.keymask & KEY_B)      v |= 0x20u;
+        if (in.keymask & (KEY_START | KEY_SELECT)) v |= 0x40u;
+        g_ngp.padState = v;
+    }
+    int  CheatCount() const override { return 0; }
+    const char* CheatName(int) const override { return ""; }
+    const char* CheatDesc(int) const override { return ""; }
+    bool CheatEnabled(int) const override { return false; }
+    void SetCheatEnabled(int, bool) override { }
+    bool SaveState(std::vector<u8>& out) override { return g_ngp.SerializeState(out, true); }
+    bool LoadState(const std::vector<u8>& in) override { std::vector<u8> t = in; return g_ngp.SerializeState(t, false); }
+    bool HasBatterySave() const override { return true; }
+    bool ExportBattery(std::vector<u8>& out) const override { return g_ngp.ExportBattery(out); }
+    bool ImportBattery(const std::vector<u8>& in) override { return g_ngp.ImportBattery(in); }
+    void ClearBatteryDirty() override { g_ngp.ClearBatteryDirty(); }
+    double LastFrameMs() const override { return 1000.0 / 59.95; }
+};
+static NgpCore s_ngp;
+
 IEmulatorCore* CoreById(const char* id)
 {
     if (!strcmp(id, "nds")) return &s_nds;
@@ -1257,6 +1312,7 @@ IEmulatorCore* CoreById(const char* id)
     if (!strcmp(id, "dos")) return &s_dos;      // ★ 第 161 轮
     if (!strcmp(id, "neogeo")) return &s_neogeo;   // R1292: 第 17 核
     if (!strcmp(id, "cps2")) return &s_cps2;       // R1304: 第 18 核
+    if (!strcmp(id, "ngp"))  return &s_ngp;
     return nullptr;
 }
 
@@ -1272,6 +1328,7 @@ IEmulatorCore* CreateCoreForPath(const std::string& path)
         || EndsWithI(path, ".bin")) return &s_md;      // .bin = 本项目 MD 考卷/测试 ROM 约定
     if (EndsWithI(path, ".pce") || EndsWithI(path, ".tg16")) return &s_pce;
     if (EndsWithI(path, ".ws") || EndsWithI(path, ".wsc")) return &s_wsc;   // ★ 第 104 轮
+    if (EndsWithI(path, ".ngp") || EndsWithI(path, ".ngc")) return &s_ngp;
     if (EndsWithI(path, ".sfc") || EndsWithI(path, ".smc")) return &s_sfc;   // ★ 第 106 轮
     if (EndsWithI(path, ".ss") || EndsWithI(path, ".sat")) return &s_ss;   // ★ R573：土星镜像（.bin 已被 MD 占用）
     if (EndsWithI(path, ".cps") || EndsWithI(path, ".cps1")) return &s_cps1;   // ★ R578：街机（考卷/自造镜像）

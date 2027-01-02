@@ -84,6 +84,7 @@ final class RomLibraryStore {
             if (low.endsWith(".md") || low.endsWith(".gen") || low.endsWith(".smd")) return "md";
             if (low.endsWith(".pce") || low.endsWith(".tg16") || low.endsWith(".sgx")) return "pce";
             if (low.endsWith(".ws") || low.endsWith(".wsc")) return "wsc";
+            if (low.endsWith(".ngp") || low.endsWith(".ngc")) return "ngp";
             if (low.endsWith(".n64") || low.endsWith(".z64") || low.endsWith(".v64")) return "n64";
             if (low.endsWith(".sms") || low.endsWith(".gg")) return "sms";
             if (low.endsWith(".cso") || low.endsWith(".chd") || low.endsWith(".iso") || low.endsWith(".m3u")) return "psx";

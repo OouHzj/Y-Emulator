@@ -46,6 +46,7 @@ const char* GameLibrary::CoreIdForPath(const std::string& p)
     if (e == "md" || e == "gen" || e == "smd" || e == "bin") return "md";
     if (e == "pce" || e == "tg16" || e == "sgx")     return "pce";
     if (e == "ws" || e == "wsc")                     return "wsc";
+    if (e == "ngp" || e == "ngc")                    return "ngp";
     if (e == "sfc" || e == "smc" || e == "swc")      return "sfc";
     if (e == "psx" || e == "ps-exe" || e == "psexe" ||
         e == "iso" || e == "cue" || e == "chd" || e == "m3u") return "psx";

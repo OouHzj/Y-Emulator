@@ -211,6 +211,7 @@ final class UiStyle {
         if ("ss".equals(k))     return 0xFF0EA5E9;
         if ("pce".equals(k))    return 0xFFEA580C;
         if ("wsc".equals(k))    return 0xFFD97706;
+        if ("ngp".equals(k))    return 0xFF0891B2;
         if ("cps1".equals(k) || "cps2".equals(k)) return 0xFFDB2777;
         if ("neogeo".equals(k)) return 0xFFCA8A04;
         if ("sms".equals(k))    return 0xFF1D4ED8;
@@ -252,6 +253,7 @@ final class UiStyle {
                 || s.endsWith(".pbp") || s.endsWith(".iso") || s.endsWith(".m3u")) return "psx";
         if (s.endsWith(".pce")) return "pce";
         if (s.endsWith(".ws") || s.endsWith(".wsc")) return "wsc";
+        if (s.endsWith(".ngp") || s.endsWith(".ngc")) return "ngp";
         if (s.endsWith(".sms") || s.endsWith(".gg")) return "sms";
         if (s.endsWith(".msx") || s.endsWith(".rom") || s.endsWith(".mx1") || s.endsWith(".mx2")) return "msx";
         if (s.endsWith(".tap") || s.endsWith(".tzx") || s.endsWith(".sna") || s.endsWith(".z80")) return "zx";

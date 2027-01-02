@@ -113,6 +113,7 @@ const char* CoreForPath(const std::string& path)
     if (ext == ".md" || ext == ".gen" || ext == ".smd" || ext == ".bin") return "md";
     if (ext == ".pce" || ext == ".tg16") return "pce";
     if (ext == ".ws" || ext == ".wsc") return "wsc";
+    if (ext == ".ngp" || ext == ".ngc") return "ngp";
     if (ext == ".sfc" || ext == ".smc") return "sfc";
     return "nds";
 }

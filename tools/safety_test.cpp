@@ -16,6 +16,7 @@
 #include "core/nes.h"
 #include "core/nds.h"
 #include "core/nds_hw3d.h"
+#include "core/ngp.h"
 #include "core/psx.h"
 #include "core/psx_cd.h"
 #include "core/psx_gpu.h"
@@ -1276,6 +1277,54 @@ void CheckMdNesCps1Upgrades()
     }
 }
 
+void CheckNgpCore(const fs::path& tmpDir)
+{
+    (void)tmpDir;
+    const std::string romPath = "samples/ngp-demo.ngc";
+    if (!fs::exists(romPath)) return;
+
+    auto ngp = std::make_unique<NGP>();
+    std::string err;
+    const bool loaded = ngp->LoadROM(romPath, err);
+    for (int f = 0; f < 10 && loaded; ++f) ngp->RunFrame();
+
+    int nonBlack = 0;
+    for (int i = 0; i < NGP::kScreenW * NGP::kScreenH; ++i) {
+        if (ngp->fb[i] != 0u) ++nonBlack;
+    }
+    const bool gfxAndAudioOk = loaded && nonBlack > 20000 && ngp->audio.total > 5000 && ngp->vram[0x0032] > 0;
+
+    // Flash Auto-Select ID mode + Byte Program + Battery Export/Import
+    ngp->Wr8(0x205555u, 0xAAu);
+    ngp->Wr8(0x202AAAu, 0x55u);
+    ngp->Wr8(0x205555u, 0x90u);
+    const bool idOk = (ngp->Rd8(0x200000u) == 0x98u) && (ngp->Rd8(0x200001u) == 0x2Fu);
+    ngp->Wr8(0x200000u, 0xF0u);
+
+    // Erase last 64KB sector (offset 0x0000 on 64KB ROM -> wait: program into tail offset 0xF000 which is 0x00; set to 0xFF first!)
+    ngp->flash[0xF000] = 0xFFu;
+    ngp->Wr8(0x205555u, 0xAAu);
+    ngp->Wr8(0x202AAAu, 0x55u);
+    ngp->Wr8(0x205555u, 0xA0u);
+    ngp->Wr8(0x20F000u, 0x5Au);
+    std::vector<u8> batt;
+    const bool expOk = ngp->ExportBattery(batt) && batt.size() == 65536u && batt[0xF000] == 0x5Au;
+    ngp->flash[0xF000] = 0x00u;
+    const bool impOk = ngp->ImportBattery(batt) && ngp->Rd8(0x20F000u) == 0x5Au;
+
+    // SaveState roundtrip + corruption rejection
+    std::vector<u8> st;
+    const bool saveOk = ngp->SerializeState(st, true) && !st.empty();
+    const u32 pcSnap = ngp->cpu.pc;
+    ngp->RunFrame();
+    const bool loadOk = ngp->SerializeState(st, false) && (ngp->cpu.pc == pcSnap);
+    std::vector<u8> bad(st.size(), 0xA5u);
+    const bool rejOk = !ngp->SerializeState(bad, false);
+
+    Check("NGP self-developed core (TLCS-900H, K2GE, T6W28, Flash battery, SaveState)",
+          gfxAndAudioOk && idOk && expOk && impOk && saveOk && loadOk && rejOk);
+}
+
 void CheckAudioDspEdgeCases()
 {
     yaudio::AudioDsp dsp;
@@ -1317,7 +1366,7 @@ int main()
     for (size_t i = 0; i < junk.size(); ++i) junk[i] = (uint8_t)((i * 73u + 19u) & 0xFFu);
     WriteBytes(garbageFile, junk);
 
-    const char* cores[] = { "nds", "gba", "gb", "nes", "md", "sfc", "pce", "wsc", "sms", "msx", "zx", "dos", "n64" };
+    const char* cores[] = { "nds", "gba", "gb", "nes", "md", "sfc", "pce", "wsc", "sms", "msx", "zx", "dos", "n64", "ngp" };
     for (const char* core : cores) {
         std::string err;
         const int rcEmpty = yeng::Load(core, emptyFile.string(), err);
@@ -1468,6 +1517,7 @@ int main()
     CheckColorLutAndBankCache();
     CheckPsx2xNdsHdAndRetroHd();
     CheckMdNesCps1Upgrades();
+    CheckNgpCore(tmpDir);
     CheckAudioDspEdgeCases();
 
     fs::remove_all(tmpDir, ec);

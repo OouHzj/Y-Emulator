@@ -51,8 +51,6 @@ int RunSaveContract()
 
 // R1306: 核 id 来自唯一数据源 core_registry.cpp（加核只需改那里）
 static const char* const* kIds = kAllCoreIds;
-static const int kIdsCount = 18;   // 由 kAllCoreCount 校验
-
     const int nCores = kAllCoreCount;   // R1306b: 不能用 sizeof(指针)
     int supported = 0;
 
