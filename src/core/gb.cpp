@@ -5,6 +5,7 @@
 #include "gb.h"
 #include "android_bridge.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #ifdef _WIN32
@@ -19,15 +20,98 @@ static inline u16 GB_BC(const GB& g) { return (u16)((g.b << 8) | g.c); }
 static inline u16 GB_DE(const GB& g) { return (u16)((g.d << 8) | g.e); }
 static inline u16 GB_HL(const GB& g) { return (u16)((g.h << 8) | g.l); }
 
+// ---- 文件静态零拷贝 ROM Bank N 指针缓存 + CGB-001 32K LCD 色彩校正表（零新增 class GB 字段）----
+static const GB* s_gbRomNOwner = nullptr;
+static const u8* s_gbRomNPtr = nullptr;
+static const u8* s_gbRomVecData = nullptr;
+static size_t    s_gbRomVecSize = 0;
+
+static u16 s_gbcLutRaw[32768];
+static u16 s_gbcLutLcd[32768];
+static bool s_gbColorCorrect = false;
+static const bool s_gbcLutInit = []() {
+    auto toSrgb = [](double c) -> double {
+        if (c <= 0.0) return 0.0;
+        if (c >= 1.0) return 1.0;
+        return std::pow(c, 1.0 / 2.2);
+    };
+    for (u32 v = 0; v < 32768u; ++v) {
+        const u32 r = v & 31u;
+        const u32 g = (v >> 5) & 31u;
+        const u32 b = (v >> 10) & 31u;
+        const u32 g6 = (g << 1) | (g >> 4);
+        s_gbcLutRaw[v] = (u16)((r << 11) | (g6 << 5) | b);
+
+        // CGB-001 LCD gamma(2.6 -> 2.2) + 色域混合矩阵
+        const double lr = std::pow((double)r / 31.0, 2.6);
+        const double lg = std::pow((double)g / 31.0, 2.6);
+        const double lb = std::pow((double)b / 31.0, 2.6);
+        const double rr = toSrgb(0.82 * lr + 0.14 * lg + 0.04 * lb);
+        const double gg = toSrgb(0.08 * lr + 0.78 * lg + 0.14 * lb);
+        const double bb = toSrgb(0.02 * lr + 0.20 * lg + 0.78 * lb);
+        const u32 r5 = (u32)(rr * 31.0 + 0.5);
+        const u32 g6c = (u32)(gg * 63.0 + 0.5);
+        const u32 b5 = (u32)(bb * 31.0 + 0.5);
+        s_gbcLutLcd[v] = (u16)((r5 << 11) | (g6c << 5) | b5);
+    }
+    return true;
+}();
+
+void GbSetColorCorrection(bool on)
+{
+    (void)s_gbcLutInit;
+    s_gbColorCorrect = on;
+}
+
+bool GbGetColorCorrection() { return s_gbColorCorrect; }
+
+void GbConvertFbTo565(const u16* src555, u16* dst565, int count, bool isCgb)
+{
+    (void)s_gbcLutInit;
+    const u16* const lut = (isCgb && s_gbColorCorrect) ? s_gbcLutLcd : s_gbcLutRaw;
+    for (int i = 0; i < count; ++i) {
+        dst565[i] = lut[src555[i] & 0x7FFFu];
+    }
+}
+
+void GbSyncRomNForSave(GB& g)
+{
+    if (s_gbRomNOwner == &g && s_gbRomNPtr &&
+        s_gbRomVecData == g.rom.data() && s_gbRomVecSize == g.rom.size()) {
+        std::memcpy(g.romN, s_gbRomNPtr, 0x4000u);
+    }
+}
+
+void GbInvalidateRomNCache(const GB& g)
+{
+    if (s_gbRomNOwner == &g) {
+        s_gbRomNOwner = nullptr;
+        s_gbRomNPtr = nullptr;
+        s_gbRomVecData = nullptr;
+        s_gbRomVecSize = 0;
+    }
+}
+
 // ============================================================================
 // 卡带与总线
 // ============================================================================
 void GB::MapRomBank(u16 bank)
 {
-    int n = romBanks > 0 ? romBanks : 2;
-    u32 idx = (bank % n) * 0x4000u;
-    if (idx + 0x4000 <= rom.size()) memcpy(romN, &rom[idx], 0x4000);
-    else if (!rom.empty()) memcpy(romN, &rom[rom.size() - 0x4000], 0x4000);   // 小 ROM 回卷
+    const int n = romBanks > 0 ? romBanks : 2;
+    const u32 idx = (u32)(bank % n) * 0x4000u;
+    if (idx + 0x4000u <= rom.size()) {
+        s_gbRomNOwner = this;
+        s_gbRomNPtr = rom.data() + idx;
+        s_gbRomVecData = rom.data();
+        s_gbRomVecSize = rom.size();
+    } else if (rom.size() >= 0x4000u) {
+        s_gbRomNOwner = this;
+        s_gbRomNPtr = rom.data() + (rom.size() - 0x4000u);
+        s_gbRomVecData = rom.data();
+        s_gbRomVecSize = rom.size();
+    } else {
+        GbInvalidateRomNCache(*this);
+    }
     romBank = bank;
 }
 
@@ -99,10 +183,14 @@ void GB::Reset()
     snd.Reset();
     romBank = 1; ramBank = 0; ramEnable = false; mbc1Mode = false;
     keys = 0x0F; btns = 0x0F; keySel = 0x10;
+    GbInvalidateRomNCache(*this);
     if (!rom.empty()) {
         u32 n0 = rom.size() >= 0x4000 ? 0x4000 : (u32)rom.size();
         memcpy(rom0, rom.data(), n0);
-        if (rom.size() > 0x4000) MapRomBank(1);
+        if (rom.size() > 0x4000) {
+            MapRomBank(1);
+            GbSyncRomNForSave(*this);
+        }
     }
 }
 
@@ -262,7 +350,13 @@ static inline void GbRefreshRtcLatch(GB& g)
 u8 GB::Rd(u16 a)
 {
     if (a < 0x4000) return rom0[a];
-    if (a < 0x8000) return romN[a - 0x4000];
+    if (a < 0x8000) {
+        if (__builtin_expect(s_gbRomNOwner == this && s_gbRomNPtr &&
+                             s_gbRomVecData == rom.data() && s_gbRomVecSize == rom.size(), 1)) {
+            return s_gbRomNPtr[a - 0x4000u];
+        }
+        return romN[a - 0x4000u];
+    }
     if (a < 0xA000) return vram[(u32)vramHi * 0x2000u + (a - 0x8000)];
     if (a < 0xC000) {
         if (mbc == 3 && ramBank >= 8) {                     // RTC 寄存器读（严格限定 8..12 防越界）
@@ -416,23 +510,44 @@ void GB::TickTimer(u32 t)
     const u32 baseT = dblSpeed ? (t >> 1) : t;              // R1867: CGB 双速下 APU/RTC/PPU 仍按 4MHz 基频推进
     const u32 lineLimit = dblSpeed ? 912u : 456u;
     const u32 hblankAt  = dblSpeed ? 504u : 252u;           // R1888: Mode 3 -> Mode 0 HBlank 渲染边沿
-    snd.Tick(*this, baseT);                                 // ★ 第 85 轮：APU 随同推进（产样/帧序列/频率定时器）
+    snd.TickFast(*this, baseT);                             // 内联快路径，无事件时不跨 TU 调用
     if (!(rtcLatch[4] & 0x40u)) {                           // MBC3 RTC Halt (bit6) 冻结计时
         const u64 prevSec = rtcT >> 22;
         rtcT += baseT;
         constexpr u64 kRtc512DaysT = 512ull * 86400ull << 22;
-        if (rtcT >= kRtc512DaysT) {
+        if (__builtin_expect(rtcT >= kRtc512DaysT, 0)) {
             rtcT -= kRtc512DaysT;
             rtcLatch[4] |= 0x80u;
         }
-        if (rtcLatched && (rtcT >> 22) != prevSec) {
+        if (__builtin_expect(rtcLatched && (rtcT >> 22) != prevSec, 0)) {
             GbRefreshRtcLatch(*this);
         }
     }
-    // R1822/R1888: 解析式批量推进 divCnt/TIMA/lineT，两阶段边沿切分（HBlank 渲染 + 换行 OAM/LYC）
     static const u8 kTimaShift[4] = { 10, 4, 6, 8 };
     const bool timaOn = (tac & 4) != 0;
     const u8 timaShift = kTimaShift[tac & 3];
+    // 常见单步快路径（~98% 指令不跨 HBlank/换行边沿）
+    const u32 firstEdge = (line < 144 && lineT < hblankAt) ? hblankAt : lineLimit;
+    if (__builtin_expect(lineT + t < firstEdge, 1)) {
+        const u32 oldDiv = divCnt;
+        divCnt = (u16)(oldDiv + t);
+        if (timaOn) {
+            const u32 ticks = ((oldDiv + t) >> timaShift) - (oldDiv >> timaShift);
+            if (ticks > 0) {
+                const u32 nt = (u32)tima + ticks;
+                if (__builtin_expect(nt < 256u, 1)) {
+                    tima = (u8)nt;
+                } else {
+                    for (u32 k = 0; k < ticks; k++) {
+                        tima++;
+                        if (tima == 0) { tima = tma; RaiseIrq(2); }
+                    }
+                }
+            }
+        }
+        lineT += t;
+        return;
+    }
     u32 rem = t;
     while (rem > 0) {
         u32 nextEdge = lineLimit;
@@ -509,110 +624,139 @@ static inline u16 CgbCol(const u8* ram, int pal, int ci)
 
 void GB::RenderLine(int y)
 {
-    u8* dst = &fb[y * 160];
-    bool lcdOn = (lcdc & 0x80) != 0;
-    if (!lcdOn) { memset(dst, 0, 160); return; }
+    u8* const dst = &fb[y * 160];
+    u16* const dstC = &fbC[y * 160];
+    if (!(lcdc & 0x80)) { std::memset(dst, 0, 160); return; }
 
-    // ---- BG（LCDC bit0；bit3 地图区；bit4 瓦片数据区 0=8800 有符号 / 1=8000 无符号）----
-    u16 tileData = (lcdc & 0x10) ? 0x8000 : 0x8800;
-    u16 bgMap    = (lcdc & 0x08) ? 0x9C00 : 0x9800;
-    u16 winMap   = (lcdc & 0x40) ? 0x9C00 : 0x9800;
+    static const u16 kGray[4] = {0x7FFF, 0x56B5, 0x294A, 0x0000};
     const bool dmgBgOff = !cgb && !(lcdc & 0x01u);
-    bool winOn   = !dmgBgOff && (lcdc & 0x20) && wy <= y && wx < 167;  // DMG LCDC.0=0 同时关闭 BG/Window
-    u8  bgPix[160];
-    bool bgNon0[160];
-    bool bgPrio[160] = {};
-    for (int x = 0; x < 160; x++) {
-        static const u16 kGray[4] = {0x7FFF, 0x56B5, 0x294A, 0x0000};
-        if (dmgBgOff) {
-            bgPix[x] = 0; bgNon0[x] = false; bgPrio[x] = false;
-            dst[x] = 0; fbC[y * 160 + x] = kGray[0];
-            continue;
-        }
-        u16 map; int ty, tx;
-        bool useWin = winOn && x >= (int)wx - 7;                 // 窗口左缘 = WX-7
-        if (useWin) {
-            map = winMap;
-            ty = winLine;                                        // 窗口用自己的行计数
-            tx = x - ((int)wx - 7);
-        } else {
-            map = bgMap;
-            ty = (y + scy) & 255;
-            tx = (x + scx) & 255;
-        }
-        u16 mo = (map - 0x8000) + ((ty >> 3) << 5) + (tx >> 3);
-        u8 me = vram[mo];
-        u8 attr = 0;
-        if (cgb) attr = vram[0x2000u + mo];                      // CGB 属性在 VRAM bank1
-        s8 ti8; u16 taddr;
-        if (lcdc & 0x10) { taddr = (u16)(0x8000 + (u16)me * 16); }
-        else { ti8 = (s8)me; taddr = (u16)(0x9000 + ti8 * 16); }
-        if (cgb && (attr & 0x08)) taddr += 0x2000;               // attr bit3 = 瓦片在 bank1
-        int ty7 = ty & 7, tx7 = tx & 7;
-        if (cgb && (attr & 0x20)) tx7 = 7 - tx7;                 // attr bit5 水平翻转
-        if (cgb && (attr & 0x40)) ty7 = 7 - ty7;                 // attr bit6 垂直翻转
-        u16 to = (taddr - 0x8000) + ty7 * 2;
-        u8 lo = vram[to], hi = vram[to + 1];
-        int bit = 7 - tx7;                                  // 2bpp：高位面在 hi 字节
-        u8 ci = (u8)((((lo >> bit) & 1) | (((hi >> bit) & 1) << 1)));
-        bgPix[x] = (u8)((bgp >> (ci * 2)) & 3);
-        bgNon0[x] = ci != 0;
-        bgPrio[x] = cgb && ((attr & 0x80u) != 0);           // CGB BG-to-OAM 优先位
-        dst[x] = bgPix[x];
-        fbC[y * 160 + x] = cgb ? CgbCol(bgPalRam, attr & 7, ci) : kGray[bgPix[x]];
-    }
-    if (winOn) winLine++;
+    const bool winOn    = !dmgBgOff && (lcdc & 0x20) && wy <= y && wx < 167;
+    u8  bgNon0[160];
+    u8  bgPrio[160];
 
-    // ---- OBJ（LCDC bit1；bit2 尺寸 8x8/8x16；每行最多 10 个，按 OAM 序取前 10 个含本行的）----
+    if (dmgBgOff) {
+        std::memset(dst, 0, 160);
+        std::memset(bgNon0, 0, 160);
+        std::memset(bgPrio, 0, 160);
+        for (int x = 0; x < 160; ++x) dstC[x] = kGray[0];
+    } else {
+        const u32 bgMapOfs   = (lcdc & 0x08) ? 0x1C00u : 0x1800u;
+        const u32 winMapOfs  = (lcdc & 0x40) ? 0x1C00u : 0x1800u;
+        const bool unsignedT = (lcdc & 0x10) != 0;
+        const u8 bgpLut[4] = {
+            (u8)(bgp & 3u), (u8)((bgp >> 2) & 3u),
+            (u8)((bgp >> 4) & 3u), (u8)((bgp >> 6) & 3u)
+        };
+        const int winStart = winOn ? std::max(0, (int)wx - 7) : 160;
+
+        auto drawSpan = [&](int xBeg, int xEnd, u32 mapOfs, int ty, int xOfs, bool wrapX) {
+            const u32 mapRow = mapOfs + ((u32)(ty >> 3) << 5);
+            const int ty7Base = ty & 7;
+            int x = xBeg;
+            while (x < xEnd) {
+                const int tx = wrapX ? ((x + xOfs) & 255) : (x - xOfs);
+                const int fineX = tx & 7;
+                int span = 8 - fineX;
+                if (x + span > xEnd) span = xEnd - x;
+
+                const u32 mo = mapRow + (u32)(tx >> 3);
+                const u8 me = vram[mo];
+                const u8 attr = cgb ? vram[0x2000u + mo] : 0u;
+                u32 tOfs = unsignedT ? ((u32)me * 16u) : (u32)(0x1000 + (s8)me * 16);
+                if (cgb && (attr & 0x08u)) tOfs += 0x2000u;
+                const int ty7 = (cgb && (attr & 0x40u)) ? (7 - ty7Base) : ty7Base;
+                const bool hflip = cgb && ((attr & 0x20u) != 0);
+                const u8 lo = vram[tOfs + (u32)ty7 * 2u];
+                const u8 hi = vram[tOfs + (u32)ty7 * 2u + 1u];
+                const u8 prioBit = (cgb && (attr & 0x80u)) ? 1u : 0u;
+                const int palOfs = (attr & 7) * 8;
+
+                if (!cgb) {
+                    for (int k = 0; k < span; ++k) {
+                        const int bit = 7 - (fineX + k);
+                        const u8 ci = (u8)(((lo >> bit) & 1u) | (((hi >> bit) & 1u) << 1));
+                        const u8 gpix = bgpLut[ci];
+                        const int xx = x + k;
+                        bgNon0[xx] = ci ? 1u : 0u;
+                        bgPrio[xx] = 0u;
+                        dst[xx] = gpix;
+                        dstC[xx] = kGray[gpix];
+                    }
+                } else {
+                    const u16 pal4[4] = {
+                        (u16)(bgPalRam[(palOfs + 0) & 0x3F] | (bgPalRam[(palOfs + 1) & 0x3F] << 8)),
+                        (u16)(bgPalRam[(palOfs + 2) & 0x3F] | (bgPalRam[(palOfs + 3) & 0x3F] << 8)),
+                        (u16)(bgPalRam[(palOfs + 4) & 0x3F] | (bgPalRam[(palOfs + 5) & 0x3F] << 8)),
+                        (u16)(bgPalRam[(palOfs + 6) & 0x3F] | (bgPalRam[(palOfs + 7) & 0x3F] << 8)),
+                    };
+                    for (int k = 0; k < span; ++k) {
+                        const int bit = hflip ? (fineX + k) : (7 - (fineX + k));
+                        const u8 ci = (u8)(((lo >> bit) & 1u) | (((hi >> bit) & 1u) << 1));
+                        const int xx = x + k;
+                        bgNon0[xx] = ci ? 1u : 0u;
+                        bgPrio[xx] = prioBit;
+                        dst[xx] = bgpLut[ci];
+                        dstC[xx] = pal4[ci];
+                    }
+                }
+                x += span;
+            }
+        };
+
+        if (winStart > 0) drawSpan(0, winStart, bgMapOfs, (y + scy) & 255, scx, true);
+        if (winStart < 160) drawSpan(winStart, 160, winMapOfs, winLine, (int)wx - 7, false);
+        if (winOn) winLine++;
+    }
+
+    // ---- OBJ（LCDC bit1；bit2 尺寸 8x8/8x16；每行最多 10 个）----
     if (lcdc & 0x02) {
         int drawn = 0;
-        bool spriteHere[160] = {};
+        u8  spriteHere[160] = {};
         u8  spriteCol[160];
         int spriteX[160];
-        bool spritePrio[160];
+        u8  spritePrio[160];
         u8  objCi[160];
         u8  objPalOfs[160];
+        const int h = (lcdc & 0x04) ? 16 : 8;
         for (int i = 0; i < 40 && drawn < 10; i++) {
-            u8 oy = oam[i * 4], ox = oam[i * 4 + 1], t = oam[i * 4 + 2], at = oam[i * 4 + 3];
-            int top = (int)oy - 16;
-            int h = (lcdc & 0x04) ? 16 : 8;
+            const u8 oy = oam[i * 4], ox = oam[i * 4 + 1], t = oam[i * 4 + 2], at = oam[i * 4 + 3];
+            const int top = (int)oy - 16;
             if (y < top || y >= top + h) continue;
             drawn++;
             int row = y - top;
-            if (at & 0x40) row = h - 1 - row;                    // Y 翻转
-            u8 tsel = (u8)((lcdc & 0x04) ? ((t & 0xFE) + (row >= 8 ? 1 : 0)) : t);
-            int inRow = row & 7;
-            u16 to = (u16)(tsel * 16 + inRow * 2);
-            if (cgb && (at & 0x08u)) to = (u16)(to + 0x2000u);   // CGB OBJ VRAM Bank 1
-            u8 lo = vram[to], hi = vram[to + 1];
-            for (int px = 0; px < 8; px++) {
-                int x = (int)ox - 8 + px;
-                if (x < 0 || x >= 160) continue;
-                int col = px;
-                if (at & 0x20) col = 7 - px;                     // X 翻转
-                int bit = 7 - col;
-                u8 ci = (u8)((((lo >> bit) & 1) | (((hi >> bit) & 1) << 1)));
+            if (at & 0x40) row = h - 1 - row;
+            const u8 tsel = (u8)((lcdc & 0x04) ? ((t & 0xFE) + (row >= 8 ? 1 : 0)) : t);
+            u16 to = (u16)(tsel * 16 + (row & 7) * 2);
+            if (cgb && (at & 0x08u)) to = (u16)(to + 0x2000u);
+            const u8 lo = vram[to], hi = vram[to + 1];
+            if ((lo | hi) == 0) continue;
+            const int xBase = (int)ox - 8;
+            const int px0 = (xBase < 0) ? -xBase : 0;
+            const int px1 = (xBase + 8 > 160) ? (160 - xBase) : 8;
+            const u8 obp = (at & 0x10) ? obp1 : obp0;
+            const bool hflip = (at & 0x20) != 0;
+            const u8 sPrio = (at & 0x80) ? 1u : 0u;
+            const u8 palId = (u8)(at & 7);
+            for (int px = px0; px < px1; px++) {
+                const int bit = hflip ? px : (7 - px);
+                const u8 ci = (u8)(((lo >> bit) & 1u) | (((hi >> bit) & 1u) << 1));
                 if (!ci) continue;
-                // CGB 默认按 OAM 下标小者优先；DMG 按小 X 优先（同 X 小 OAM 下标优先）
+                const int x = xBase + px;
                 if (spriteHere[x] && (cgb || ox >= spriteX[x])) continue;
-                spriteHere[x] = true;
+                spriteHere[x] = 1;
                 objCi[x] = ci;
-                objPalOfs[x] = (u8)(at & 7);
-                spriteCol[x] = (u8)(((at & 0x10) ? obp1 : obp0) >> (ci * 2) & 3);
+                objPalOfs[x] = palId;
+                spriteCol[x] = (u8)((obp >> (ci * 2)) & 3u);
                 spriteX[x] = ox;
-                spritePrio[x] = (at & 0x80) != 0;
+                spritePrio[x] = sPrio;
             }
         }
+        const bool lcdc0 = (lcdc & 0x01u) != 0;
         for (int x = 0; x < 160; x++) {
             if (!spriteHere[x]) continue;
-            // CGB LCDC.0=0 时 OBJ 始终压过 BG；否则 BG 色非 0 且 (OBJ.bit7 || BG.attr.bit7) 时 BG 在上
-            const bool bgWins = (lcdc & 0x01u) && bgNon0[x] && (spritePrio[x] || bgPrio[x]);
-            if (bgWins) continue;
+            if (lcdc0 && bgNon0[x] && (spritePrio[x] || bgPrio[x])) continue;
             dst[x] = spriteCol[x];
-            {
-                static const u16 kGray[4] = {0x7FFF, 0x56B5, 0x294A, 0x0000};
-                fbC[y * 160 + x] = cgb ? CgbCol(obPalRam, objPalOfs[x], objCi[x]) : kGray[spriteCol[x]];
-            }
+            dstC[x] = cgb ? CgbCol(obPalRam, objPalOfs[x], objCi[x]) : kGray[spriteCol[x]];
         }
     }
 }
@@ -964,7 +1108,27 @@ void GB::RunFrame()
 {
     frameDone = false;
     u64 guard = 0;
-    while (!frameDone && guard++ < 300000) Step();
+    while (!frameDone && guard++ < 300000) {
+        if (__builtin_expect(halted && !stoped && eiDelay == 0 && !(ie & iff & 0x1Fu), 0)) {
+            const bool dblSpeed = cgb && ((io[0x4D] & 0x80u) != 0);
+            const u32 lineLimit = dblSpeed ? 912u : 456u;
+            const u32 hblankAt  = dblSpeed ? 504u : 252u;
+            const u32 nextEdge  = (line < 144 && lineT < hblankAt) ? hblankAt : lineLimit;
+            u32 skip = (nextEdge > lineT) ? (nextEdge - lineT) : 4u;
+            if (tac & 4u) {
+                static const u8 kTimaShift[4] = { 10, 4, 6, 8 };
+                const u32 period = 1u << kTimaShift[tac & 3u];
+                const u32 toTick = period - (divCnt & (period - 1u));
+                const u32 toOv = toTick + (u32)(255u - tima) * period;
+                if (toOv < skip) skip = toOv;
+            }
+            skip = (skip + 3u) & ~3u;
+            if (skip < 4u) skip = 4u;
+            TickTimer(skip);
+            continue;
+        }
+        Step();
+    }
     // ★ 第 103 轮：金手指补丁层（帧边界应用；与 NDS/GBA 同型）
     if (cheatApplyFrom >= 0 && (s64)frameCount >= cheatApplyFrom && cheat.curGame >= 0) {
         if (!cheatMem) cheatMem = new GbCheatMem(this);
@@ -972,4 +1136,4 @@ void GB::RunFrame()
     }
 }
 
-GB::~GB() { delete cheatMem; cheatMem = nullptr; }
+GB::~GB() { GbInvalidateRomNCache(*this); delete cheatMem; cheatMem = nullptr; }

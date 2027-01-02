@@ -942,6 +942,67 @@ void CheckPhase1Reliability(const fs::path& tmpDir)
     yeng::Unload();
 }
 
+void CheckColorLutAndBankCache()
+{
+    // 1. GBA AGB-001 LCD Color Correction LUT: OFF = raw exact, ON = softened saturated green + preserves pure black/white
+    g_gba.rom.assign(0x1000u, 0x00u);
+    g_gba.rom[0x03] = 0xEAu;
+    g_gba.rom[0xB2] = 0x96u;
+    g_gba.Reset();
+    g_gba.dispcnt = 0x0000u; // backdrop only
+    g_gba.pal[0] = 0xE0; g_gba.pal[1] = 0x03; // pure BGR555 green (0x03E0)
+    yeng::SetGbaColorCorrection(false);
+    g_gba.RenderLine(0);
+    const u16 gbaRawGreen = g_gba.fb[0];
+    yeng::SetGbaColorCorrection(true);
+    g_gba.RenderLine(0);
+    const u16 gbaLcdGreen = g_gba.fb[0];
+    g_gba.pal[0] = 0x00; g_gba.pal[1] = 0x00;
+    g_gba.RenderLine(0);
+    const u16 gbaLcdBlack = g_gba.fb[0];
+    g_gba.pal[0] = 0xFF; g_gba.pal[1] = 0x7F;
+    g_gba.RenderLine(0);
+    const u16 gbaLcdWhite = g_gba.fb[0];
+    yeng::SetGbaColorCorrection(false);
+    Check("GBA AGB-001 LCD LUT softens neon green while preserving black/white and exact raw mode",
+          gbaRawGreen == 0x07E0u &&
+          gbaLcdGreen != gbaRawGreen &&
+          ((gbaLcdGreen >> 11) & 31u) > 0u &&
+          ((gbaLcdGreen >> 5) & 63u) < 63u &&
+          gbaLcdBlack == 0x0000u && gbaLcdWhite == 0xFFFFu);
+
+    // 2. GBC CGB-001 LCD Color Correction LUT + zero-copy MapRomBank & state roundtrip
+    u16 src555[3] = { 0x0000u, 0x03E0u, 0x7FFFu };
+    u16 raw565[3] = {}, lcd565[3] = {};
+    yeng::SetGbColorCorrection(false);
+    GbConvertFbTo565(src555, raw565, 3, true);
+    yeng::SetGbColorCorrection(true);
+    GbConvertFbTo565(src555, lcd565, 3, true);
+    yeng::SetGbColorCorrection(false);
+    Check("GBC CGB-001 LCD LUT softens saturated green and preserves black/white",
+          raw565[0] == 0x0000u && raw565[1] == 0x07E0u && raw565[2] == 0xFFFFu &&
+          lcd565[0] == 0x0000u && lcd565[1] != 0x07E0u && lcd565[2] == 0xFFFFu);
+
+    // Zero-copy bank switch + SerializeState roundtrip
+    g_gb.rom.assign(0x20000u, 0x00u); // 8 banks
+    g_gb.rom[0x147] = 0x19u; // MBC5
+    g_gb.rom[0x148] = 0x02u;
+    g_gb.rom[5u * 0x4000u + 0x123u] = 0x5Eu;
+    g_gb.rom[7u * 0x4000u + 0x123u] = 0x9Au;
+    g_gb.mbc = 5; g_gb.romBanks = 8; g_gb.ramBanks = 0;
+    g_gb.Reset();
+    g_gb.Wr(0x2000u, 5u);
+    const u8 b5 = g_gb.Rd(0x4123u);
+    std::vector<u8> st;
+    const bool saved = g_gb.SerializeState(st, true);
+    g_gb.Wr(0x2000u, 7u);
+    const u8 b7 = g_gb.Rd(0x4123u);
+    const bool loaded = g_gb.SerializeState(st, false);
+    const u8 b5Restored = g_gb.Rd(0x4123u);
+    Check("GB zero-copy MapRomBank reads banks accurately and restores across SerializeState",
+          b5 == 0x5Eu && b7 == 0x9Au && saved && loaded && b5Restored == 0x5Eu);
+}
+
 void CheckAudioDspEdgeCases()
 {
     yaudio::AudioDsp dsp;
@@ -1131,6 +1192,7 @@ int main()
     CheckSfcHarvestMoonFixes(tmpDir);
     CheckNdsHarvestMoonFixes();
     CheckPhase1Reliability(tmpDir);
+    CheckColorLutAndBankCache();
     CheckAudioDspEdgeCases();
 
     fs::remove_all(tmpDir, ec);

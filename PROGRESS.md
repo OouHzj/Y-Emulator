@@ -42,9 +42,14 @@
   - 升级 `tools/ci_report.py` 与 `CMakeLists.txt` CTest 校验 NDS 上下双屏（含 `nds-2d.nds`、`nds-2d-layers.nds`、`nds-2d-obj.nds` 与 `nds-2d-input.nds` 按键后下屏哈希由 `F8A625B558C62943` 变为 `115D4869CC0B3943`）；
   - 修复 `tools/check_nds_2d_sample.py` 对已删除 `docs/NDS_SAMPLE.md` 的失效依赖，支持跨平台 `ycore-cli` + Win64 `hmds.exe` 逐像素校验并纳入 `ci_report.py`；
   - 扩展 `ycore-safety-test` 至 **PASS 118 / FAIL 0**（覆盖自动槽白名单、`FlushBatteryFileEx` 全状态码、运行中 `SelfCheck` 状态零污染）。
+- **多机种画质与帧率优化 · 第一批（GBA / SFC / GBC 核心与 LCD 校色）**：
+  - **SFC**：图层优先 + 8 像素瓦片跨度扫描线渲染、空瓦片早退、32K `s_sfc555to565` 查表、零除法总线、SPC700 2 的幂环形掩码、SDSP `DecodeBlock` 滤波器分支外提；实测 `hmds-sfcdemo.bin` 600 帧由 `0.824 ms`（`1213.3 FPS`）降至 **`0.456 ms`（`2193.4 FPS`，+80.8%）**；
+  - **GBA**：F/1 定时器内联快路径与溢出直跳、8 像素瓦片跨度文本 BG + 稀疏全零跳行、非仿射 OBJ 专路径、零开销 32K `AGB-001` LCD 色彩校正查表（默认关闭保哈希逐位一致）；实测 `hmds-demo.gba` 600 帧由 `2.107 ms`（`474.7 FPS`）降至 **`1.694 ms`（`590.3 FPS`，+24.4%）**；
+  - **GB / GBC**：零拷贝 `MapRomBank` 指针缓存（彻底消除《牧场物语 GBC 2/3》高频切 bank 的 16 KB `memcpy`）、`GbApu::TickFast` 内联快路径、`RunFrame` 事件对齐 HALT 跳步、瓦片跨度扫描线 PPU、零开销 32K `CGB-001` LCD 色彩校正查表；实测 `hmds-gbtest.gb` 600 帧由 `0.240 ms`（`4165.3 FPS`）降至 **`0.181 ms`（`5517.2 FPS`，+32.5%）**；
+  - 验证：`build/hmds.exe` 0 警告、`save_field_probe.py` 未存候选 0、`ycore-safety-test` **PASS 121 / FAIL 0**、19/19 夹具全屏哈希零漂移、`hmds.exe --selfcheck` 14/14（688 断言全绿）。
 
 ### 进行中
-- **多机种画质与帧率双优化（《牧场物语 / 符文工房》全系：GBA / SFC / GBC / PS1 / NDS 3D + 全端显示管线）**：
+- **多机种画质与帧率双优化 · 第二批（PS1 真 2× 高清 3D + PS1/NDS 3D/CPU/2D 提速）**：
   - **PS1**：消除每像素 2–5 次 64 位整数除法、4bpp CLUT 预解码、RAM 优先总线、活跃声道批混音 + 真 2×（`640×480`）内部分辨率 3D 光栅化；
   - **NDS**：3D 增量梯度/遮罩直出合成/3×→4–6× 3D 透传/消除 2D 前景 UI 暗边/Top-Left 填充、扫描线脏区合并、ARM/Thumb 跳表译码；
   - **GBA / SFC / GBC**：SFC 图层优先瓦片跨度渲染与零除法总线、GBA 定时器内联与瓦片跨度 PPU、GB 零拷贝切 bank 与内联 APU/定时器 + 零开销 32K GBA/GBC LCD 色彩校正查表；

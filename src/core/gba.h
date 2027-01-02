@@ -214,6 +214,9 @@ public:
 void GbaSetInterpEnabled(bool on);
 void GbaResetInterpState();
 int  GbaRenderInterpHalfFrame(GBA& g, uint16_t* outFb);
+// AGB-001 硬件 LCD 色彩校正查表开关（文件静态态，默认关闭以保既有考卷逐位一致）
+void GbaSetColorCorrection(bool on);
+bool GbaGetColorCorrection();
 
 // ============================================================================
 // R1818: GBA 总线 / IRQ / Tick 内联热路径（零除法、零跨 TU 调用、100% 语义等价）
@@ -364,8 +367,25 @@ inline void GBA::Tick(u32 cycles)
 {
     if (__builtin_expect(!cycles, 0)) return;
     cyc += cycles;
-    if (__builtin_expect(((tm[0].ctrl | tm[1].ctrl | tm[2].ctrl | tm[3].ctrl) & 0x80u) != 0, 0)) {
-        TickTimers(cycles);
+    const u8 anyTm = (tm[0].ctrl | tm[1].ctrl | tm[2].ctrl | tm[3].ctrl) & 0x80u;
+    if (__builtin_expect(anyTm != 0, 0)) {
+        // 快路径：仅 Timer0/1 启动且均为 F/1 不级联、无溢出（覆盖绝大多数 GBA 音频/游戏热循环）
+        if (__builtin_expect(((tm[2].ctrl | tm[3].ctrl) & 0x80u) == 0 &&
+                             ((tm[0].ctrl & 0x80u) == 0 || (tm[0].ctrl & 0x87u) == 0x80u) &&
+                             ((tm[1].ctrl & 0x80u) == 0 || (tm[1].ctrl & 0x87u) == 0x80u), 1)) {
+            const bool t0on = (tm[0].ctrl & 0x80u) != 0;
+            const bool t1on = (tm[1].ctrl & 0x80u) != 0;
+            const bool t0ok = !t0on || ((u32)tm[0].cnt + cycles <= 0xFFFFu);
+            const bool t1ok = !t1on || ((u32)tm[1].cnt + cycles <= 0xFFFFu);
+            if (__builtin_expect(t0ok && t1ok, 1)) {
+                if (t0on) tm[0].cnt = (u16)(tm[0].cnt + cycles);
+                if (t1on) tm[1].cnt = (u16)(tm[1].cnt + cycles);
+            } else {
+                TickTimers(cycles);
+            }
+        } else {
+            TickTimers(cycles);
+        }
     }
     lineCyc += cycles;
     if (__builtin_expect(perfDetail, 0)) {

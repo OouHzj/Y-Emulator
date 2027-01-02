@@ -297,6 +297,10 @@ void SetNds3DScale(int scale) { NdsSet3DScale(scale); }
 int  GetNds3DScale() { return NdsGet3DScale(); }
 void SetNdsHdScale(int scale) { NdsSetHdScale(scale); }
 int  GetNdsHdScale() { return NdsGet2DScale(); }
+void SetGbaColorCorrection(bool on) { GbaSetColorCorrection(on); }
+bool GetGbaColorCorrection() { return GbaGetColorCorrection(); }
+void SetGbColorCorrection(bool on) { GbSetColorCorrection(on); }
+bool GetGbColorCorrection() { return GbGetColorCorrection(); }
 uint32_t Keys() { return g_keys1; }
 
 const uint16_t* Screen(int which, int& w, int& h)

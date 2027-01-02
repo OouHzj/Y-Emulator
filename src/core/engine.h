@@ -115,6 +115,11 @@ int  GetNds3DScale();
 // R1895: NDS 全屏高清（2D 上下双屏 1..6x，3D 光栅上限 3x）
 void SetNdsHdScale(int scale);
 int  GetNdsHdScale();
+// GBA / GBC 硬件 LCD 色彩校正（零开销 32K 查表，默认关闭）
+void SetGbaColorCorrection(bool on);
+bool GetGbaColorCorrection();
+void SetGbColorCorrection(bool on);
+bool GetGbColorCorrection();
 
 // R1842: 跨 16 核游戏内实时内存搜索器与每帧锁定冻结门面
 void MemSearchReset();

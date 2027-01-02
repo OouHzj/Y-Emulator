@@ -454,9 +454,13 @@ void GBA::TickTimers(u32 cycles)
             m.cnt = (u16)(m.cnt + steps);
             continue;
         }
-        while (steps--) {
-            u32 nv = (u32)m.cnt + 1;
-            if (nv <= 0xFFFF) { m.cnt = (u16)nv; continue; }
+        while (steps > 0) {
+            const u32 toOv = 0x10000u - (u32)m.cnt;
+            if (steps < toOv) {
+                m.cnt = (u16)(m.cnt + steps);
+                break;
+            }
+            steps -= toOv;
             m.cnt = m.reload;
             snd.OnTimerOverflow(*this, t);                  // ★ 第 78 轮：DMA Sound 的采样节拍
             if (m.ctrl & TM_IRQ) RaiseIrq(kIrqTimer0 + t);
@@ -1038,11 +1042,57 @@ bool GBA::SWI(u32 num)
 // ★ 第 102 轮订正：GBA 调色板/直接色 = **bit0-4=R、bit5-9=G、bit10-14=B**（GBA 铁律：tonc
 //   RGB(r,g,b) = r | g<<5 | b<<10，纯红 0x001F）。fb 输出口径 = RGB565。
 //   R95 曾把 bit0-4 当 B（与 NDS R94 同源误判）⇒ R/B 整体颠倒，R102b 随 NDS 一并订正。
+// 32K BGR555 -> RGB565 查表（原始精确表 + AGB-001 硬件 LCD 色彩校正表，零运行开销，零新增 GBA 字段）
+static u16 s_gbaLutRaw[32768];
+static u16 s_gbaLutLcd[32768];
+static bool s_gbaColorCorrect = false;
+static const u16* s_gbaActiveLut = s_gbaLutRaw;
+
+static const bool s_gbaLutInit = []() {
+    auto toSrgb = [](double c) -> double {
+        if (c <= 0.0) return 0.0;
+        if (c >= 1.0) return 1.0;
+        return std::pow(c, 1.0 / 2.2);
+    };
+    for (u32 v = 0; v < 32768u; ++v) {
+        const u32 r = v & 31u;
+        const u32 g = (v >> 5) & 31u;
+        const u32 b = (v >> 10) & 31u;
+        const u32 g6 = (g << 1) | (g >> 4);
+        s_gbaLutRaw[v] = (u16)((r << 11) | (g6 << 5) | b);
+
+        // AGB-001 LCD gamma(3.2 -> 2.2) + 色域矩阵，消除过饱和荧光绿
+        const double lr = std::pow((double)r / 31.0, 3.2);
+        const double lg = std::pow((double)g / 31.0, 3.2);
+        const double lb = std::pow((double)b / 31.0, 3.2);
+        const double rr = toSrgb(0.84 * lr + 0.14 * lg + 0.02 * lb);
+        const double gg = toSrgb(0.06 * lr + 0.80 * lg + 0.14 * lb);
+        const double bb = toSrgb(0.04 * lr + 0.10 * lg + 0.86 * lb);
+        const u32 r5 = (u32)(rr * 31.0 + 0.5);
+        const u32 g6c = (u32)(gg * 63.0 + 0.5);
+        const u32 b5 = (u32)(bb * 31.0 + 0.5);
+        s_gbaLutLcd[v] = (u16)((r5 << 11) | (g6c << 5) | b5);
+    }
+    return true;
+}();
+
+void GbaSetColorCorrection(bool on)
+{
+    (void)s_gbaLutInit;
+    s_gbaColorCorrect = on;
+    s_gbaActiveLut = on ? s_gbaLutLcd : s_gbaLutRaw;
+}
+
+bool GbaGetColorCorrection() { return s_gbaColorCorrect; }
+
 static inline u16 C555to565(u16 v)
 {
-    u32 r = v & 31, g = (v >> 5) & 31, b = (v >> 10) & 31;
-    u32 g6 = (g << 1) | (g >> 4);
-    return (u16)((r << 11) | (g6 << 5) | b);
+    return s_gbaActiveLut[v & 0x7FFFu];
+}
+
+static inline u16 RdIo16Fast(const u8* io, u32 off)
+{
+    return (u16)(io[off] | ((u16)io[off + 1u] << 8));
 }
 
 static inline u32 Ch5(u16 c, int sh) { return (u32)((c >> sh) & 31u); }
@@ -1096,185 +1146,233 @@ void GBA::RenderLine(int y)
     }
 
     const bool isRealGba = (rom.size() < 0xAC || std::memcmp(rom.data() + 0xA0, "HMDS", 4) != 0);
+    const u16* const lut = s_gbaActiveLut;
 
     // ---------------- 先扫描 OBJ 精灵与 OBJ 窗口掩码（使 OBJWIN 同样作用于 BG0..3） ----------------
     int  oPrio[240], oIdx[240];
     u16  oCol[240];
     bool objSemi[240] = {};
     bool obw[240] = {};
+    bool anySemiObj = false;
+    bool anyObjPx = false;
     for (int x = 0; x < 240; x++) { oPrio[x] = 4; oIdx[x] = -1; oCol[x] = 0; }
     if (dispcnt & 0x01000) {                      // bit12 = OBJ 使能
         const bool map1d = (dispcnt & 0x0040) != 0;
         for (int i = 0; i < 128; i++) {
-            u16 a0 = (u16)(oam[i * 8 + 0] | (oam[i * 8 + 1] << 8));
-            u16 a1 = (u16)(oam[i * 8 + 2] | (oam[i * 8 + 3] << 8));
-            u16 a2 = (u16)(oam[i * 8 + 4] | (oam[i * 8 + 5] << 8));
-            int omode = (a0 >> 10) & 3;                         // attr0 bits10-11 = OBJ Mode
-            if (isRealGba && omode == 3) continue;              // GBATEK: OBJ mode 3 prohibited
-            bool rot   = (a0 & 0x0100) != 0;
-            bool dbl   = rot && (a0 & 0x0200) != 0;
+            const u16 a0 = (u16)(oam[i * 8 + 0] | (oam[i * 8 + 1] << 8));
+            const u16 a1 = (u16)(oam[i * 8 + 2] | (oam[i * 8 + 3] << 8));
+            const u16 a2 = (u16)(oam[i * 8 + 4] | (oam[i * 8 + 5] << 8));
+            const int omode = (a0 >> 10) & 3;
+            if (isRealGba && omode == 3) continue;
+            const bool rot = (a0 & 0x0100) != 0;
+            const bool dbl = rot && (a0 & 0x0200) != 0;
             bool c256;
             if (isRealGba) {
-                if (!rot && (a0 & 0x0200)) continue;            // GBATEK: 非仿射 bit9=OBJ 禁用
-                c256 = (a0 & 0x2000) != 0;                      // GBATEK: bit13=256色(8bpp)
+                if (!rot && (a0 & 0x0200)) continue;
+                c256 = (a0 & 0x2000) != 0;
             } else {
-                int  gfx = (a0 >> 12) & 3;
-                if (!rot && gfx == 3) continue;                 // 保留旧 HMDS 夹具口径防回归
+                const int gfx = (a0 >> 12) & 3;
+                if (!rot && gfx == 3) continue;
                 c256 = (gfx & 1) != 0;
             }
             int y0 = a0 & 0xFF;
             if (y0 >= 160) y0 -= 256;
-            int shp = isRealGba ? ((a0 >> 14) & 3) : ((a1 >> 14) & 3);
-            int siz = isRealGba ? ((a1 >> 14) & 3) : ((a0 >> 14) & 3);
-            int w = kObjW[shp][siz], h = kObjH[shp][siz];
+            const int shp = isRealGba ? ((a0 >> 14) & 3) : ((a1 >> 14) & 3);
+            const int siz = isRealGba ? ((a1 >> 14) & 3) : ((a0 >> 14) & 3);
+            const int w = kObjW[shp][siz], h = kObjH[shp][siz];
             if (!w || !h) continue;
-            int dw = rot && dbl ? w * 2 : w, dh = rot && dbl ? h * 2 : h;
+            const int dw = rot && dbl ? w * 2 : w, dh = rot && dbl ? h * 2 : h;
             if (y0 > y || y0 + dh <= y) continue;
             int x0 = a1 & 0x1FF;
             if (x0 >= 240) x0 -= 512;
-            bool flipH = !rot && (a1 & 0x1000) != 0;
-            bool flipV = !rot && (a1 & 0x2000) != 0;
-            int  prio   = (a2 >> 10) & 3;
-            u32  palOfs = (u32)((a2 >> 12) & 15);
-            u32  tile   = (a2 & 0x3FFu) & ((c256 && isRealGba) ? ~1u : ~0u);
+            const int xStart = (x0 < 0) ? -x0 : 0;
+            const int xEnd = (x0 + dw > 240) ? (240 - x0) : dw;
+            if (xStart >= xEnd) continue;
+
+            const bool flipH = !rot && (a1 & 0x1000) != 0;
+            const bool flipV = !rot && (a1 & 0x2000) != 0;
+            const int  prio   = (a2 >> 10) & 3;
+            const u32  palOfs = (u32)((a2 >> 12) & 15);
+            const u32  tile   = (a2 & 0x3FFu) & ((c256 && isRealGba) ? ~1u : ~0u);
             int  row = y - y0;
             if (flipV) row = h - 1 - row;
             const u32 blocksW = (u32)w >> 3;
             const u32 stride2d = isRealGba ? 32u : (c256 ? 64u : 32u);
 
-            s16 pa = 0, pb = 0, pc = 0, pd2 = 0;
-            int cx = 0, cy = 0;
-            if (rot) {
-                u32 pg = (u32)((a1 >> 9) & 31);
+            if (!rot) {
+                const u32 rr = (u32)row;
+                const u32 rowTileBase = map1d ? ((rr >> 3) * blocksW) : ((rr >> 3) * stride2d);
+                const u32 numMul = c256 ? 2u : 1u;
+                const u32 rowTileAdd = map1d ? (rowTileBase * numMul) : rowTileBase;
+                const u32 inTileRowOfs = c256 ? ((rr & 7u) * 8u) : ((rr & 7u) * 4u);
+                const u32 palBase = 256u + (c256 ? 0u : (16u * palOfs));
+                for (int x = xStart; x < xEnd; ++x) {
+                    const int col = flipH ? (w - 1 - x) : x;
+                    const u32 txTile = ((u32)col >> 3) * numMul;
+                    const u32 addr = 0x10000u + (tile + rowTileAdd + txTile) * 32u
+                                   + inTileRowOfs + (c256 ? (u32)(col & 7) : ((u32)(col & 7) >> 1));
+                    if (addr >= sizeof(vram)) continue;
+                    const u8 b4 = vram[addr];
+                    if (!b4) continue;
+                    const u8 idx = c256 ? b4 : (u8)((b4 >> ((col & 1u) * 4u)) & 0xFu);
+                    if (!idx) continue;
+                    const int px = x0 + x;
+                    if (omode == 2) { obw[px] = true; continue; }
+                    if (prio < oPrio[px] || (prio == oPrio[px] && i < oIdx[px])) {
+                        const u32 po = ((palBase + idx) * 2u) & 0x3FEu;
+                        oPrio[px] = prio; oIdx[px] = i;
+                        oCol[px] = lut[(u16)(pal[po] | (pal[po + 1u] << 8)) & 0x7FFFu];
+                        const bool isSemi = (omode == 1);
+                        objSemi[px] = isSemi;
+                        if (isSemi) anySemiObj = true;
+                        anyObjPx = true;
+                    }
+                }
+            } else {
+                const u32 pg = (u32)((a1 >> 9) & 31);
                 auto OA = [&](u32 o) -> s16 {
                     return (s16)(oam[(pg * 0x20u + o) & 0x3FFu] | (oam[(pg * 0x20u + o + 1) & 0x3FFu] << 8));
                 };
-                pa = OA(0x06); pb = OA(0x0E); pc = OA(0x16); pd2 = OA(0x1E);
-                cx = x0 + ((isRealGba ? dw : w) >> 1);
-                cy = y0 + ((isRealGba ? dh : h) >> 1);
-            }
-            for (int x = (x0 < 0 ? -x0 : 0); x < dw && x0 + x < 240; x++) {
-                int col = x, rrow = row;
-                if (rot) {
-                    s32 dsx = x0 + x - cx, dsy = y - cy;
-                    s32 tx  = (((s32)pa * dsx + (s32)pb * dsy) >> 8) + (w >> 1);
-                    s32 ty  = (((s32)pc * dsx + (s32)pd2 * dsy) >> 8) + (h >> 1);
+                const s16 pa = OA(0x06), pb = OA(0x0E), pc = OA(0x16), pd2 = OA(0x1E);
+                const int cx = x0 + ((isRealGba ? dw : w) >> 1);
+                const int cy = y0 + ((isRealGba ? dh : h) >> 1);
+                const s32 dsy = y - cy;
+                const u32 numMul = c256 ? 2u : 1u;
+                const u32 palBase = 256u + (c256 ? 0u : (16u * palOfs));
+                for (int x = xStart; x < xEnd; ++x) {
+                    const s32 dsx = x0 + x - cx;
+                    const s32 tx = (((s32)pa * dsx + (s32)pb * dsy) >> 8) + (w >> 1);
+                    const s32 ty = (((s32)pc * dsx + (s32)pd2 * dsy) >> 8) + (h >> 1);
                     if (tx < 0 || tx >= w || ty < 0 || ty >= h) continue;
-                    col = tx; rrow = ty;
-                } else if (flipH) col = w - 1 - col;
-                u32 rr = (u32)rrow;
-                u32 numMul = c256 ? 2u : 1u;
-                u32 numOfs = map1d ? ((rr >> 3) * blocksW + ((u32)col >> 3)) * numMul
-                                   : ((rr >> 3) * stride2d + ((u32)col >> 3) * numMul);
-                u32 addr = 0x10000u + (tile + numOfs) * 32u
-                         + (c256 ? (rr & 7u) * 8u + (u32)(col & 7)
-                                 : (rr & 7u) * 4u + ((u32)(col & 7) >> 1));
-                if (addr >= sizeof(vram)) continue;
-                u8  b4  = vram[addr];
-                u8  idx = c256 ? b4 : (u8)((b4 >> ((col & 1u) * 4u)) & 0xFu);
-                if (!idx) continue;
-                int px = x0 + x;
-                if (omode == 2) { obw[px] = true; continue; }
-                u32 cid = 256u + (c256 ? (idx & 255u) : (16u * palOfs + (idx & 15u)));
-                u16 c = C555to565((u16)(pal[(cid * 2u) % sizeof(pal)] | (pal[(cid * 2u + 1) % sizeof(pal)] << 8)));
-                if (prio < oPrio[px] || (prio == oPrio[px] && i < oIdx[px])) {
-                    oPrio[px] = prio; oIdx[px] = i; oCol[px] = c;
-                    objSemi[px] = (omode == 1);
+                    const u32 rr = (u32)ty;
+                    const u32 numOfs = map1d ? ((rr >> 3) * blocksW + ((u32)tx >> 3)) * numMul
+                                             : ((rr >> 3) * stride2d + ((u32)tx >> 3) * numMul);
+                    const u32 addr = 0x10000u + (tile + numOfs) * 32u
+                                   + (c256 ? (rr & 7u) * 8u + (u32)(tx & 7)
+                                           : (rr & 7u) * 4u + ((u32)(tx & 7) >> 1));
+                    if (addr >= sizeof(vram)) continue;
+                    const u8 b4 = vram[addr];
+                    const u8 idx = c256 ? b4 : (u8)((b4 >> ((tx & 1u) * 4u)) & 0xFu);
+                    if (!idx) continue;
+                    const int px = x0 + x;
+                    if (omode == 2) { obw[px] = true; continue; }
+                    if (prio < oPrio[px] || (prio == oPrio[px] && i < oIdx[px])) {
+                        const u32 po = ((palBase + idx) * 2u) & 0x3FEu;
+                        oPrio[px] = prio; oIdx[px] = i;
+                        oCol[px] = lut[(u16)(pal[po] | (pal[po + 1u] << 8)) & 0x7FFFu];
+                        const bool isSemi = (omode == 1);
+                        objSemi[px] = isSemi;
+                        if (isSemi) anySemiObj = true;
+                        anyObjPx = true;
+                    }
                 }
             }
         }
     }
 
     // ---------------- 窗口：严格按 GBATEK 优先级 WIN0 > WIN1 > OBJWIN > WINOUT ----------------
-    const u16 winin  = (u16)IoRead(0x048, 2);
-    const u16 winout = (u16)IoRead(0x04A, 2);
-    const u16 w0h = (u16)IoRead(0x040, 2), w1h = (u16)IoRead(0x042, 2);
-    const u16 w0v = (u16)IoRead(0x044, 2), w1v = (u16)IoRead(0x046, 2);
     const bool win0On = (dispcnt & 0x2000) != 0, win1On = (dispcnt & 0x4000) != 0;
     const bool obwOn  = (dispcnt & 0x8000) != 0;
-    const int w0x1 = w0h >> 8, w0x2 = w0h & 0xFF, w0y1 = w0v >> 8, w0y2 = w0v & 0xFF;
-    const int w1x1 = w1h >> 8, w1x2 = w1h & 0xFF, w1y1 = w1v >> 8, w1y2 = w1v & 0xFF;
-    auto winContains = [](int v, int lo, int hi) -> bool {
-        return (lo <= hi) ? (v >= lo && v < hi) : (v >= lo || v < hi);
-    };
-    u8 allow[240];
     const bool winActive = win0On || win1On || obwOn;
-    for (int x = 0; x < 240; x++) allow[x] = winActive ? (u8)(winout & 0x3F) : 0x3F;
-    if (obwOn) {
-        const u8 obwMask = (u8)(((winout >> 8) & 0x1F) | ((winout & 0x2000) ? 0x20 : 0));
-        for (int x = 0; x < 240; x++) if (obw[x]) allow[x] = obwMask;
-    }
-    if (win1On && winContains(y, w1y1, w1y2)) {
-        const u8 w1Mask = (u8)((winin >> 8) & 0x3F);
-        for (int x = 0; x < 240; x++) if (winContains(x, w1x1, w1x2)) allow[x] = w1Mask;
-    }
-    if (win0On && winContains(y, w0y1, w0y2)) {
-        const u8 w0Mask = (u8)(winin & 0x3F);
-        for (int x = 0; x < 240; x++) if (winContains(x, w0x1, w0x2)) allow[x] = w0Mask;
+    u8 allow[240];
+    if (!winActive) {
+        std::memset(allow, 0x3F, 240);
+    } else {
+        const u16 winin  = RdIo16Fast(io, 0x048);
+        const u16 winout = RdIo16Fast(io, 0x04A);
+        const u16 w0h = RdIo16Fast(io, 0x040), w1h = RdIo16Fast(io, 0x042);
+        const u16 w0v = RdIo16Fast(io, 0x044), w1v = RdIo16Fast(io, 0x046);
+        const int w0x1 = w0h >> 8, w0x2 = w0h & 0xFF, w0y1 = w0v >> 8, w0y2 = w0v & 0xFF;
+        const int w1x1 = w1h >> 8, w1x2 = w1h & 0xFF, w1y1 = w1v >> 8, w1y2 = w1v & 0xFF;
+        auto winContains = [](int v, int lo, int hi) -> bool {
+            return (lo <= hi) ? (v >= lo && v < hi) : (v >= lo || v < hi);
+        };
+        std::memset(allow, (u8)(winout & 0x3F), 240);
+        if (obwOn) {
+            const u8 obwMask = (u8)(((winout >> 8) & 0x1F) | ((winout & 0x2000) ? 0x20 : 0));
+            for (int x = 0; x < 240; x++) if (obw[x]) allow[x] = obwMask;
+        }
+        if (win1On && winContains(y, w1y1, w1y2)) {
+            const u8 w1Mask = (u8)((winin >> 8) & 0x3F);
+            for (int x = 0; x < 240; x++) if (winContains(x, w1x1, w1x2)) allow[x] = w1Mask;
+        }
+        if (win0On && winContains(y, w0y1, w0y2)) {
+            const u8 w0Mask = (u8)(winin & 0x3F);
+            for (int x = 0; x < 240; x++) if (winContains(x, w0x1, w0x2)) allow[x] = w0Mask;
+        }
     }
 
-    // ---------------- 每像素保留"最上 + 次上"两个候选（混合需要 1st 与 2nd target） ----------------
-    // rank 小者在上：BG b = prio*8 + b｜OBJ = prio*8 + 4（同优先级 BG 盖 OBJ）｜背景 BD = 32
+    // 预读取混合寄存器，判断本行是否需要维护次上候选层（无混合/半透明 OBJ 时走零拷贝极速单层路径）
+    const u16 bdcnt    = RdIo16Fast(io, 0x050);
+    const u16 bldalpha = RdIo16Fast(io, 0x052);
+    const u16 bldy     = RdIo16Fast(io, 0x054);
+    const u32 eff = (u32)((bdcnt >> 6) & 3u);
+    const bool needSecond = (eff == 1u) || anySemiObj;
+    const bool noFx = (eff == 0u) && !anySemiObj;
+
+    // 预初始化背景 BD（rank=32, kind=5），免除末尾整行 Push 循环
+    const u16 bd = lut[(u16)(pal[0] | (pal[1] << 8)) & 0x7FFFu];
     int  rk0[240], rk1[240];
     s8   kd0[240], kd1[240];
     u16  cl0[240], cl1[240];
-    for (int x = 0; x < 240; x++) { rk0[x] = rk1[x] = 9999; kd0[x] = kd1[x] = -1; cl0[x] = cl1[x] = 0; }
+    for (int x = 0; x < 240; x++) {
+        rk0[x] = 32; kd0[x] = 5; cl0[x] = bd;
+        rk1[x] = 9999; kd1[x] = -1; cl1[x] = 0;
+    }
     auto Push = [&](int x, int rk, int kind, u16 col) {
         if (rk < rk0[x]) {
-            rk1[x] = rk0[x]; kd1[x] = kd0[x]; cl1[x] = cl0[x];
+            if (needSecond) { rk1[x] = rk0[x]; kd1[x] = kd0[x]; cl1[x] = cl0[x]; }
             rk0[x] = rk; kd0[x] = (s8)kind; cl0[x] = col;
-        } else if (rk < rk1[x]) {
+        } else if (needSecond && rk < rk1[x]) {
             rk1[x] = rk; kd1[x] = (s8)kind; cl1[x] = col;
         }
     };
 
-    // ---------------- BG 文本层 ----------------
-    const int bgRankOfs = isRealGba ? 1 : 0;   // GBATEK: 同优先级 OBJ(prio*8+0) 盖在 BG0..3(prio*8+1..4) 之上；旧 HMDS 夹具沿用 BG 盖 OBJ
-    const u16 mos = (u16)IoRead(0x04C, 2);
-    const int mhs = (mos & 15) + 1, mvs = ((mos >> 4) & 15) + 1;    // MOSAIC 的 H/V 是"减 1"值
+    // ---------------- BG 文本层（瓦片跨度每 8 像素取一次 tilemap 与 4B 像素行） ----------------
+    const int bgRankOfs = isRealGba ? 1 : 0;
+    const u16 mos = RdIo16Fast(io, 0x04C);
+    const int mhs = (mos & 15) + 1, mvs = ((mos >> 4) & 15) + 1;
     for (int b = 0; b < 4; b++) {
-        if (!(dispcnt & (0x0100 << b))) continue;                    // bit8-11 = BG0-3 使能
-        // ★ 第 81 轮（GBATEK「Video Modes」）：模式 1 ⇒ BG2 仿射、BG3 文本；模式 2 ⇒ BG2+BG3 仿射；
-        //   模式 0 ⇒ 全文本。位图模式 3-5 无文本 BG（位图占据 BG2 槽位，见下方位图段）。
-        bool bAffine = (mode == 1 && b == 2) || (mode == 2 && b >= 2);
-        if (mode >= 3 && b <= 1) continue;                           // 位图模式下 BG0/BG1 不存在
-        if (b == 2 && mode >= 3) continue;                           // BG2 = 位图层，文本路径跳过
-        u16 cnt  = (u16)IoRead((u32)(0x08 + b * 2), 2);
-        u16 hofs = (u16)IoRead((u32)(0x10 + b * 4), 2);
-        u16 vofs = (u16)IoRead((u32)(0x12 + b * 4), 2);
-        // ★ 字符基块 = bits2-3（×16KB）；色深 = **bit7**（BGxCNT 没有 bit13）；马赛克使能 = bit6
-        u32 charBase   = (u32)((cnt >> 2) & 3) * 0x4000u;
-        u32 screenBase = (u32)((cnt >> 8) & 0x1F) * 0x800u;          // 屏幕块地址单位 = 2KB
-        bool c256 = (cnt & 0x0080) != 0;
-        bool mosOn = (cnt & 0x0040) != 0;
-        int  prio  = cnt & 3;
+        if (!(dispcnt & (0x0100 << b))) continue;
+        const bool bAffine = (mode == 1 && b == 2) || (mode == 2 && b >= 2);
+        if (mode >= 3 && b <= 1) continue;
+        if (b == 2 && mode >= 3) continue;
+        const u16 cnt  = RdIo16Fast(io, (u32)(0x08 + b * 2));
+        const u16 hofs = RdIo16Fast(io, (u32)(0x10 + b * 4));
+        const u16 vofs = RdIo16Fast(io, (u32)(0x12 + b * 4));
+        const u32 charBase   = (u32)((cnt >> 2) & 3) * 0x4000u;
+        const u32 screenBase = (u32)((cnt >> 8) & 0x1F) * 0x800u;
+        const bool c256 = (cnt & 0x0080) != 0;
+        const bool mosOn = (cnt & 0x0040) != 0;
+        const int  prio  = cnt & 3;
+        const int  bgRank = prio * 8 + b + bgRankOfs;
         if (bAffine) {
-            // ★ 仿射 BG（GBATEK「BG Modes 1-2 / Affine Backgrounds」）：地图项 = 1 字节块号（无翻转，
-            //   恒 256 色/1 调色板）；尺寸 = bits14-15（0-3 ⇒ 128/256/512/1024 见方，块距 8 像素）；
-            //   bit13 = 溢出策略（0 = 环绕回绕，1 = 区外透明）。纹理坐标 = 内部参考点（8.8 定点，>>8）。
-            u32 szPx = 128u << ((cnt >> 14) & 3);
-            u32 tpt  = szPx >> 3;                                    // 每行块数
-            bool wrap = (cnt & 0x2000) == 0;
-            int  k    = b - 2;                                       // affX/affY 下标（BG2=0 BG3=1）
-            u32 o     = 0x20 + k * 0x10;                             // PA @0x20/0x30，PC @0x24/0x34
-            s16 pa = (s16)(io[o] | (io[o + 1] << 8));
-            s16 pc = (s16)(io[o + 4] | (io[o + 5] << 8));
-            s32 rx = affX[k], ry = affY[k];                          // 本行起点（LineEnd 已逐行 +PB/PD）
+            const u32 szPx = 128u << ((cnt >> 14) & 3);
+            const u32 tpt  = szPx >> 3;
+            const bool wrap = (cnt & 0x2000) == 0;
+            const int k = b - 2;
+            const u32 o = 0x20u + (u32)k * 0x10u;
+            const s16 pa = (s16)(io[o] | (io[o + 1] << 8));
+            const s16 pc = (s16)(io[o + 4] | (io[o + 5] << 8));
+            s32 rx = affX[k], ry = affY[k];
+            const int bgBit = 1 << b;
             for (int x = 0; x < 240; x++) {
-                if (!(allow[x] & (1 << b))) continue;
-                s32 tx = (rx + pa * x) >> 8, ty = (ry + pc * x) >> 8;
+                if (winActive && !(allow[x] & bgBit)) { rx += pa; ry += pc; continue; }
+                s32 tx = rx >> 8, ty = ry >> 8;
+                rx += pa; ry += pc;
                 if (tx < 0 || tx >= (s32)szPx || ty < 0 || ty >= (s32)szPx) {
-                    if (!wrap) continue;                             // 区外透明（不 Push ⇒ 露下层）
-                    tx &= (s32)(szPx - 1); ty &= (s32)(szPx - 1);    // 回绕（按像素坐标取模）
+                    if (!wrap) continue;
+                    tx &= (s32)(szPx - 1); ty &= (s32)(szPx - 1);
                 }
-                u32 mapOfs = (screenBase + ((u32)ty >> 3) * tpt + ((u32)tx >> 3)) % sizeof(vram);
-                u8  tno   = vram[mapOfs];                            // 1 字节 = 块号（0-255，无翻转/调色板位）
-                u32 tofs  = (charBase + (u32)tno * 64u + (u32)(ty & 7) * 8u + (u32)(tx & 7)) % sizeof(vram);
-                u8  idx   = vram[tofs];                              // 恒 256 色
-                if (!idx) continue;                                  // 色 0 = 透明
-                u32 cid = idx;                                       // 256 色 ⇒ BG 调色板 0-255
-                u16 col = C555to565((u16)(pal[(cid * 2u) % sizeof(pal)] | (pal[(cid * 2u + 1) % sizeof(pal)] << 8)));
-                Push(x, prio * 8 + b + bgRankOfs, b, col);
+                u32 mapOfs = screenBase + ((u32)ty >> 3) * tpt + ((u32)tx >> 3);
+                if (__builtin_expect(mapOfs >= sizeof(vram), 0)) mapOfs %= sizeof(vram);
+                const u8 tno = vram[mapOfs];
+                u32 tofs = charBase + (u32)tno * 64u + (u32)(ty & 7) * 8u + (u32)(tx & 7);
+                if (__builtin_expect(tofs >= sizeof(vram), 0)) tofs %= sizeof(vram);
+                const u8 idx = vram[tofs];
+                if (!idx) continue;
+                const u32 po = ((u32)idx * 2u) & 0x3FEu;
+                Push(x, bgRank, b, lut[(u16)(pal[po] | (pal[po + 1u] << 8)) & 0x7FFFu]);
             }
             continue;
         }
@@ -1286,96 +1384,132 @@ void GBA::RenderLine(int y)
         const u32 mapRowBase = screenBase + syBlockOfs + ((syConst & 255u) >> 3) * 64u;
         const u32 tyRaw = syConst & 7u;
         const int bgBit = 1 << b;
-        const int bgRank = prio * 8 + b + bgRankOfs;
-        for (int x = 0; x < 240; x++) {
-            if (!(allow[x] & bgBit)) continue;                       // 本区域不许这层显示
-            // ★ 马赛克按**屏幕**坐标分块（hofs=vofs=0 的探针下与"按源坐标分块"同值 ⇒ 相位差异未取证）
-            const int sx0 = mosOn ? x - (x % mhs) : x;
-            const u32 sx = ((u32)sx0 + hofs) & wMask;
-            const u32 sxBlockOfs = (sx >= 256u) ? 0x800u : 0u;
-            u32 mapOfs = mapRowBase + sxBlockOfs + ((sx & 255u) >> 3) * 2u;
-            if (__builtin_expect(mapOfs + 1u >= sizeof(vram), 0)) mapOfs %= sizeof(vram);
-            const u16 me = (u16)(vram[mapOfs] | (vram[(mapOfs + 1u) % sizeof(vram)] << 8));
-            const u32 tno = me & 0x3FFu;
-            u32 tx = sx & 7u, ty = tyRaw;
-            if (me & 0x0400u) tx = 7u - tx;
-            if (me & 0x0800u) ty = 7u - ty;
-            // ★ 4bpp = 每字节 2 像素（低 nibble 偶列）；8bpp = 每字节 1 像素。整行同色的测试图对此免疫。
-            u32 tofs = c256 ? (charBase + tno * 64u + ty * 8u + tx)
-                            : (charBase + tno * 32u + ty * 4u + (tx >> 1u));
-            if (__builtin_expect(tofs >= sizeof(vram), 0)) tofs %= sizeof(vram);
-            const u8 idx = c256 ? vram[tofs]
-                                : (u8)((vram[tofs] >> ((tx & 1u) * 4u)) & 0xFu);
-            if (isRealGba && !idx) continue;                         // 真实 GBA 卡带：色号 0 为透明，透出下层 BG/OBJ/BD
-            const u32 colorId = c256 ? idx : (((u32)(me >> 12) * 16u) + idx);
-            const u32 po = (colorId * 2u) & 0x3FEu;
-            const u16 col = C555to565((u16)(pal[po] | (pal[po + 1] << 8)));
-            Push(x, bgRank, b, col);
+
+        if (!mosOn) {
+            int x = 0;
+            while (x < 240) {
+                const u32 sx = ((u32)x + hofs) & wMask;
+                const u32 fineX = sx & 7u;
+                int span = (int)(8u - fineX);
+                if (x + span > 240) span = 240 - x;
+
+                const u32 sxBlockOfs = (sx >= 256u) ? 0x800u : 0u;
+                u32 mapOfs = mapRowBase + sxBlockOfs + ((sx & 255u) >> 3) * 2u;
+                if (__builtin_expect(mapOfs + 1u >= sizeof(vram), 0)) mapOfs %= sizeof(vram);
+                const u16 me = (u16)(vram[mapOfs] | (vram[(mapOfs + 1u) % sizeof(vram)] << 8));
+                const u32 tno = me & 0x3FFu;
+                const bool hflip = (me & 0x0400u) != 0;
+                const u32 ty = (me & 0x0800u) ? (7u - tyRaw) : tyRaw;
+
+                if (!c256) {
+                    u32 rowOfs = charBase + tno * 32u + ty * 4u;
+                    if (__builtin_expect(rowOfs + 4u > sizeof(vram), 0)) rowOfs %= sizeof(vram);
+                    u32 row4 = 0;
+                    if (__builtin_expect(rowOfs + 4u <= sizeof(vram), 1)) {
+                        std::memcpy(&row4, vram + rowOfs, 4);
+                    } else {
+                        for (u32 bi = 0; bi < 4u; ++bi) row4 |= (u32)vram[(rowOfs + bi) % sizeof(vram)] << (bi * 8u);
+                    }
+                    if (!isRealGba || row4 != 0u) {
+                        const u32 palBase = (u32)(me >> 12) * 16u;
+                        for (int k = 0; k < span; ++k) {
+                            const int xx = x + k;
+                            if (winActive && !(allow[xx] & bgBit)) continue;
+                            const u32 tx = hflip ? (7u - (fineX + (u32)k)) : (fineX + (u32)k);
+                            const u8 idx = (u8)((row4 >> (tx * 4u)) & 0xFu);
+                            if (isRealGba && !idx) continue;
+                            const u32 po = ((palBase + idx) * 2u) & 0x3FEu;
+                            Push(xx, bgRank, b, lut[(u16)(pal[po] | (pal[po + 1u] << 8)) & 0x7FFFu]);
+                        }
+                    }
+                } else {
+                    u32 rowOfs = charBase + tno * 64u + ty * 8u;
+                    if (__builtin_expect(rowOfs >= sizeof(vram), 0)) rowOfs %= sizeof(vram);
+                    for (int k = 0; k < span; ++k) {
+                        const int xx = x + k;
+                        if (winActive && !(allow[xx] & bgBit)) continue;
+                        const u32 tx = hflip ? (7u - (fineX + (u32)k)) : (fineX + (u32)k);
+                        u32 tofs = rowOfs + tx;
+                        if (__builtin_expect(tofs >= sizeof(vram), 0)) tofs %= sizeof(vram);
+                        const u8 idx = vram[tofs];
+                        if (isRealGba && !idx) continue;
+                        const u32 po = ((u32)idx * 2u) & 0x3FEu;
+                        Push(xx, bgRank, b, lut[(u16)(pal[po] | (pal[po + 1u] << 8)) & 0x7FFFu]);
+                    }
+                }
+                x += span;
+            }
+        } else {
+            for (int x = 0; x < 240; x++) {
+                if (winActive && !(allow[x] & bgBit)) continue;
+                const int sx0 = x - (x % mhs);
+                const u32 sx = ((u32)sx0 + hofs) & wMask;
+                const u32 sxBlockOfs = (sx >= 256u) ? 0x800u : 0u;
+                u32 mapOfs = mapRowBase + sxBlockOfs + ((sx & 255u) >> 3) * 2u;
+                if (__builtin_expect(mapOfs + 1u >= sizeof(vram), 0)) mapOfs %= sizeof(vram);
+                const u16 me = (u16)(vram[mapOfs] | (vram[(mapOfs + 1u) % sizeof(vram)] << 8));
+                const u32 tno = me & 0x3FFu;
+                u32 tx = sx & 7u, ty = tyRaw;
+                if (me & 0x0400u) tx = 7u - tx;
+                if (me & 0x0800u) ty = 7u - ty;
+                u32 tofs = c256 ? (charBase + tno * 64u + ty * 8u + tx)
+                                : (charBase + tno * 32u + ty * 4u + (tx >> 1u));
+                if (__builtin_expect(tofs >= sizeof(vram), 0)) tofs %= sizeof(vram);
+                const u8 idx = c256 ? vram[tofs]
+                                    : (u8)((vram[tofs] >> ((tx & 1u) * 4u)) & 0xFu);
+                if (isRealGba && !idx) continue;
+                const u32 colorId = c256 ? idx : (((u32)(me >> 12) * 16u) + idx);
+                const u32 po = (colorId * 2u) & 0x3FEu;
+                Push(x, bgRank, b, lut[(u16)(pal[po] | (pal[po + 1u] << 8)) & 0x7FFFu]);
+            }
         }
     }
 
-    // ---------------- 位图层（模式 3/4/5，占 BG2 槽位；GBATEK「BG Modes 3-5」）----------------
-    //   模式 3 = 240x160 直接色 RGB555 @06000000（**无透明色**——0x0000 也是黑）；
-    //   模式 4 = 240x160 调色板 8bpp，色 0 透明；两帧 @06000000 / 0600A000，DISPCNT bit4 选显示帧；
-    //   模式 5 = 160x128 直接色，两帧同上地址；屏内超出 160x128 的部分透明 ⇒ 背景色。
-    //   优先级 = BG2CNT bits0-1；窗口权限位 = BG2 的 bit2；参与混合（kind=2）。
+    // ---------------- 位图层（模式 3/4/5，占 BG2 槽位）----------------
     if (mode >= 3 && (dispcnt & 0x0400)) {
-        u16 cnt2 = (u16)IoRead(0x0A, 2);
-        int prio = cnt2 & 3;
-        u32 frame = (dispcnt & 0x0010) ? 0x0A000u : 0u;
+        const u16 cnt2 = RdIo16Fast(io, 0x0A);
+        const int prio = cnt2 & 3;
+        const u32 frame = (dispcnt & 0x0010) ? 0x0A000u : 0u;
+        const int bmRank = prio * 8 + 2 + bgRankOfs;
         for (int x = 0; x < 240; x++) {
-            if (!(allow[x] & 0x04)) continue;                        // 本区域不许 BG2 显示
-            u16 col; bool opaque = true;
+            if (winActive && !(allow[x] & 0x04)) continue;
+            u16 col;
             if (mode == 3) {
-                u32 o = ((u32)y * 240u + x) * 2u;
-                col = C555to565((u16)(vram[o % sizeof(vram)] | (vram[(o + 1) % sizeof(vram)] << 8)));
+                const u32 o = ((u32)y * 240u + (u32)x) * 2u;
+                col = lut[(u16)(vram[o] | (vram[o + 1u] << 8)) & 0x7FFFu];
             } else if (mode == 4) {
-                u8 idx = vram[(frame + (u32)y * 240u + x) % sizeof(vram)];
-                if (!idx) continue;                                  // 色 0 = 透明（可被 OBJ 压/露背景）
-                col = C555to565((u16)(pal[idx * 2u] | (pal[idx * 2u + 1] << 8)));
-            } else {                                                 // 模式 5
-                if (x >= 160 || y >= 128) continue;                  // 位图外 ⇒ 背景色
-                u32 o = frame + ((u32)y * 160u + x) * 2u;
-                col = C555to565((u16)(vram[o % sizeof(vram)] | (vram[(o + 1) % sizeof(vram)] << 8)));
+                const u8 idx = vram[frame + (u32)y * 240u + (u32)x];
+                if (!idx) continue;
+                col = lut[(u16)(pal[idx * 2u] | (pal[idx * 2u + 1u] << 8)) & 0x7FFFu];
+            } else {
+                if (x >= 160 || y >= 128) continue;
+                const u32 o = frame + ((u32)y * 160u + (u32)x) * 2u;
+                col = lut[(u16)(vram[o] | (vram[o + 1u] << 8)) & 0x7FFFu];
             }
-            (void)opaque;
-            Push(x, prio * 8 + 2 + bgRankOfs, 2, col);
+            Push(x, bmRank, 2, col);
         }
     }
 
     // ---------------- 提交 OBJ 精灵层像素 ----------------
-    if (dispcnt & 0x01000) {
+    if (anyObjPx) {
         const int objRankOfs = isRealGba ? 0 : 4;
         for (int x = 0; x < 240; x++) {
             if (oIdx[x] < 0) continue;
-            if (!(allow[x] & 0x10)) continue;                  // 本区域不许 OBJ 显示
+            if (winActive && !(allow[x] & 0x10)) continue;
             Push(x, oPrio[x] * 8 + objRankOfs, 4, oCol[x]);
         }
     }
 
-    // ---------------- 背景 BD（永远垫底 = 调色板 0 号色）----------------
-    {
-        u16 bd = C555to565((u16)(pal[0] | (pal[1] << 8)));
-        for (int x = 0; x < 240; x++) Push(x, 32, 5, bd);
-    }
-
     // ---------------- 色彩特效 + 落盘 ----------------
-    const u16 bdcnt    = (u16)IoRead(0x050, 2);
-    const u16 bldalpha = (u16)IoRead(0x052, 2);
-    const u16 bldy     = (u16)IoRead(0x054, 2);
-    const u32 eff = (u32)((bdcnt >> 6) & 3);
+    if (noFx) {
+        std::memcpy(fb + y * 240, cl0, 240 * sizeof(u16));
+        return;
+    }
     const u32 eva = bldalpha & 31u, evb = (bldalpha >> 8) & 31u, evy = bldy & 31u;
     for (int x = 0; x < 240; x++) {
-        if (kd0[x] < 0) { fb[y * 240 + x] = 0; continue; }
         u16 out = cl0[x];
         const bool cseOn = (allow[x] & 0x20) != 0;
         const bool semi  = (kd0[x] == 4) && objSemi[x];
-        // 半透明 OBJ：恒用 alpha 混合、**无视 BLDCNT 的 mode 与 1st-target 位**（GBATEK 明写）；
-        //   其余情况 mode=1 必须"最上像素被选为 1st target 且下方像素被选为 2nd target"才混。
-        // ★ 少判 1st-target 位会让"所有盖在 2nd target 上的普通精灵"都变半透明（本轮实测：一改完 25 个探针全黑，
-        //   修完立刻复绿 78/78），是一眼就能打红的错误，别顺手删这个条件。
-        // ★ 但按 GBATEK 那句"与 2nd target 重叠时才混"，仍要求下方像素被选为 2nd target。
-        //   （"下方不是 2nd target 时混不混"两种读法无法取证 ⇒ 夹具只探**能混**的那一侧，另一侧不写期望。）
         const bool firstSel = ((bdcnt >> kd0[x]) & 1) != 0;
         const bool wantMix = semi || (cseOn && eff == 1 && firstSel);
         if (wantMix && kd1[x] >= 0 && ((bdcnt >> (8 + kd1[x])) & 1)) {

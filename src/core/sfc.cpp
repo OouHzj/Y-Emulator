@@ -377,68 +377,88 @@ static inline bool SfcTraceOn()
     return on;
 }
 
+// 32K BGR555 -> RGB565 零开销查表（与 CgramColor 逐位一致）
+static u16 s_sfc555to565[32768];
+static const bool s_sfcLutReady = []() {
+    for (u32 v = 0; v < 32768u; ++v) {
+        const u32 r = v & 31u;
+        const u32 g = (v >> 5) & 31u;
+        const u32 b = (v >> 10) & 31u;
+        const u32 g6 = (g << 1) | (g >> 4);
+        s_sfc555to565[v] = (u16)((r << 11) | (g6 << 5) | b);
+    }
+    return true;
+}();
+
+static inline u32 SfcFastMod(u32 o, u32 sz)
+{
+    return __builtin_expect(o < sz, 1) ? o : (o % sz);
+}
+
 // ======================== 24 位总线 ========================
 u8 SFC::Rd(u32 a)
 {
     if (__builtin_expect(cpuTestMode, 0)) return TestRd(a);       // ★ 第 107 轮：逐指令对拍走扁平 24 位内存
     a &= 0xFFFFFF;
-    u8 bank = (u8)(a >> 16); u16 off = (u16)a;
+    const u8 bank = (u8)(a >> 16);
+    const u16 off = (u16)a;
     if (bank == 0x7E || bank == 0x7F) return wram[(((u32)bank - 0x7E) << 16) | off];
 
+    const u32 rsz = (u32)rom.size();
     if (!hiRom) {
         // LoROM：00-3F / 80-BF:8000-FFFF，以及扩展区 40-6F / C0-EF 与 70-7D/F0-FF:8000-FFFF（含镜像取模）
         if (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) {
             if (off < 0x2000) return wram[off];
             if (off < 0x6000) return IoRd(off);
             if (off < 0x8000) return 0;                       // Expansion
-            if (rom.empty()) return 0;
-            u32 o = (((u32)(bank & 0x7F) << 15) | (u32)(off & 0x7FFF)) % (u32)rom.size();
+            if (__builtin_expect(rsz == 0, 0)) return 0;
+            const u32 o = SfcFastMod(((u32)(bank & 0x7F) << 15) | (u32)(off & 0x7FFF), rsz);
             return rom[o];
         }
         // LoROM SRAM：70-7D / F0-FF:0000-7FFF（按实际 sramSize 镜像）
         if ((bank >= 0x70 && bank <= 0x7D) || bank >= 0xF0) {
             if (off < 0x8000) {
                 if (sramSize <= 0) return 0;
-                u32 o = ((u32)((bank & 0x0F) << 15) | off) % (u32)sramSize;
+                const u32 o = SfcFastMod(((u32)(bank & 0x0F) << 15) | off, (u32)sramSize);
                 return sram[o];
             }
-            if (rom.empty()) return 0;
-            u32 o = (((u32)(bank & 0x7F) << 15) | (u32)(off & 0x7FFF)) % (u32)rom.size();
+            if (__builtin_expect(rsz == 0, 0)) return 0;
+            const u32 o = SfcFastMod(((u32)(bank & 0x7F) << 15) | (u32)(off & 0x7FFF), rsz);
             return rom[o];
         }
         if ((bank >= 0x40 && bank <= 0x6F) || (bank >= 0xC0 && bank <= 0xEF)) {
-            if (rom.empty()) return 0;
-            u32 o = (((u32)(bank & 0x7F) << 15) | (u32)(off & 0x7FFF)) % (u32)rom.size();
+            if (__builtin_expect(rsz == 0, 0)) return 0;
+            const u32 o = SfcFastMod(((u32)(bank & 0x7F) << 15) | (u32)(off & 0x7FFF), rsz);
             return rom[o];
         }
         return 0;
     }
     // HiROM / ExHiROM（>4MB：C0-FF 映低 4MB，00-3F/40-7D/80-BF 映高段 +0x400000）
-    const bool exHi = rom.size() > 0x400000u;
+    const bool exHi = rsz > 0x400000u;
     if (bank <= 0x3F || (bank >= 0x80 && bank <= 0xBF)) {
         if (off < 0x2000) return wram[off];
         if (off < 0x6000) return IoRd(off);
         if (off < 0x8000) {                                   // HiROM SRAM 30-3F/B0-BF:6000-7FFF
             if (sramSize <= 0) return 0;
-            u32 o = ((u32)((bank & 0x0F) << 13) | (off & 0x1FFF)) % (u32)sramSize;
+            const u32 o = SfcFastMod(((u32)(bank & 0x0F) << 13) | (off & 0x1FFF), (u32)sramSize);
             return sram[o];
         }
-        if (rom.empty()) return 0;
-        u32 o = ((u32)(bank & 0x3F) << 16) | off;
+        if (__builtin_expect(rsz == 0, 0)) return 0;
+        const u32 o = ((u32)(bank & 0x3F) << 16) | off;
         if (exHi) {
-            u32 hi = 0x400000u + o;
-            return (hi < rom.size()) ? rom[hi] : rom[o % (u32)rom.size()];
+            const u32 hi = 0x400000u + o;
+            return (hi < rsz) ? rom[hi] : rom[SfcFastMod(o, rsz)];
         }
-        return rom[o % (u32)rom.size()];
+        return rom[SfcFastMod(o, rsz)];
     }
     if ((bank >= 0x40 && bank <= 0x7D) || bank >= 0xC0) {
-        if (rom.empty()) return 0;
-        u32 o = ((u32)(bank & 0x3F) << 16) | off;
+        if (__builtin_expect(rsz == 0, 0)) return 0;
+        const u32 o = ((u32)(bank & 0x3F) << 16) | off;
         if (exHi && bank < 0xC0) {
-            u32 hi = 0x400000u + o;
-            return (hi < rom.size()) ? rom[hi] : rom[o % (u32)rom.size()];
+            const u32 hi = 0x400000u + o;
+            return (hi < rsz) ? rom[hi] : rom[SfcFastMod(o, rsz)];
         }
-        return rom[o % (u32)rom.size()];
+        return rom[SfcFastMod(o, rsz)];
     }
     return 0;
 }
@@ -447,7 +467,8 @@ void SFC::Wr(u32 a, u8 v)
 {
     if (__builtin_expect(cpuTestMode, 0)) { TestWr(a, v); return; }   // ★ 第 107 轮：逐指令对拍走扁平 24 位内存
     a &= 0xFFFFFF;
-    u8 bank = (u8)(a >> 16); u16 off = (u16)a;
+    const u8 bank = (u8)(a >> 16);
+    const u16 off = (u16)a;
     if (bank == 0x7E || bank == 0x7F) { wram[(((u32)bank - 0x7E) << 16) | off] = v; return; }
 
     if (!hiRom) {
@@ -458,7 +479,7 @@ void SFC::Wr(u32 a, u8 v)
         }
         if (((bank >= 0x70 && bank <= 0x7D) || bank >= 0xF0) && off < 0x8000) {
             if (sramSize > 0) {
-                u32 o = ((u32)((bank & 0x0F) << 15) | off) % (u32)sramSize;
+                const u32 o = SfcFastMod(((u32)(bank & 0x0F) << 15) | off, (u32)sramSize);
                 sram[o] = v;
             }
             return;
@@ -470,7 +491,7 @@ void SFC::Wr(u32 a, u8 v)
         if (off < 0x6000) { IoWr(off, v); return; }
         if (off < 0x8000) {
             if (sramSize > 0) {
-                u32 o = ((u32)((bank & 0x0F) << 13) | (off & 0x1FFF)) % (u32)sramSize;
+                const u32 o = SfcFastMod(((u32)(bank & 0x0F) << 13) | (off & 0x1FFF), (u32)sramSize);
                 sram[o] = v;
             }
         }
@@ -1491,19 +1512,17 @@ void SFC::Step(int cycles)
 // ======================== 渲染 ========================
 u16 SFC::CgramColor(int idx) const
 {
-    u16 v = cgram[idx & 0xFF] & 0x7FFF;
-    u32 r = v & 31, g = (v >> 5) & 31, b = (v >> 10) & 31;
-    u32 g6 = (g << 1) | (g >> 4);
-    return (u16)((r << 11) | (g6 << 5) | b);
+    (void)s_sfcLutReady;
+    return s_sfc555to565[cgram[idx & 0xFF] & 0x7FFF];
 }
 
 u16 SFC::ShadeColor(u16 c, int bright) const
 {
     if (bright >= 15) return c;
-    u32 r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
-    r = r * (u32)(bright + 1) / 16;
-    g = g * (u32)(bright + 1) / 16;
-    b = b * (u32)(bright + 1) / 16;
+    const u32 mul = (u32)(bright + 1);
+    const u32 r = (((c >> 11) & 31u) * mul) >> 4;
+    const u32 g = (((c >> 5) & 63u) * mul) >> 4;
+    const u32 b = ((c & 31u) * mul) >> 4;
     return (u16)((r << 11) | (g << 5) | b);
 }
 
@@ -1549,17 +1568,13 @@ void SFC::RenderFrame()
 void SFC::RenderLine(int y)
 {
     if (y < 0 || y >= 224) return;
-    if (inidisp & 0x80) {
-        for (int x = 0; x < 256; x++) fbSfc[y * 256 + x] = 0;
-        return;
-    }
+    u16* const dstRow = fbSfc + y * 256;
     const int bright = inidisp & 0x0F;
-    const int mode = bgmode & 7;
-    const u16 backdrop = CgramColor(0);
-    if (bright == 0) {
-        for (int x = 0; x < 256; x++) fbSfc[y * 256 + x] = 0;
+    if ((inidisp & 0x80) || bright == 0) {
+        std::memset(dstRow, 0, 256 * sizeof(u16));
         return;
     }
+    const int mode = bgmode & 7;
 
     // 各 BG 的色深 / 基础优先级
     int bpp[4] = {0, 0, 0, 0};
@@ -1582,22 +1597,22 @@ void SFC::RenderLine(int y)
     struct Spr { int x, y, w, h, tile, attr, pal, prio; };
     Spr lspr[128]; int nspr = 0;
     if ((tm | ts) & 0x10) {
-        int szsel = (obsel >> 5) & 7;
+        const int szsel = (obsel >> 5) & 7;
         static const int smallW[8] = {8, 8, 8, 16, 16, 32, 16, 16};
         static const int smallH[8] = {8, 8, 8, 16, 16, 32, 32, 32};
         static const int largeW[8] = {16, 32, 64, 32, 64, 64, 32, 32};
         static const int largeH[8] = {16, 32, 64, 32, 64, 64, 64, 32};
-        int sw = smallW[szsel], sh = smallH[szsel], lw = largeW[szsel], lh = largeH[szsel];
+        const int sw = smallW[szsel], sh = smallH[szsel], lw = largeW[szsel], lh = largeH[szsel];
         for (int i = 0; i < 128; i++) {
-            u8 b0 = oam[i * 4], b1 = oam[i * 4 + 1], b2 = oam[i * 4 + 2], b3 = oam[i * 4 + 3];
-            u8 hi = oam[0x200 + (i >> 2)];
-            bool large = (hi >> ((i & 3) * 2 + 1)) & 1;
+            const u8 b0 = oam[i * 4], b1 = oam[i * 4 + 1], b2 = oam[i * 4 + 2], b3 = oam[i * 4 + 3];
+            const u8 hi = oam[0x200 + (i >> 2)];
+            const bool large = ((hi >> ((i & 3) * 2 + 1)) & 1) != 0;
             int sx = b0 | (((hi >> ((i & 3) * 2)) & 1) << 8);
             if (sx >= 256) sx -= 512;
-            int sy = b1;
-            int w = large ? lw : sw;
-            int h = large ? lh : sh;
-            int dy = (y - sy) & 0xFF;
+            const int sy = b1;
+            const int w = large ? lw : sw;
+            const int h = large ? lh : sh;
+            const int dy = (y - sy) & 0xFF;
             if (dy >= h) continue;
             Spr& s = lspr[nspr++];
             s.x = sx; s.y = sy; s.w = w; s.h = h;
@@ -1608,10 +1623,10 @@ void SFC::RenderLine(int y)
             s.prio = pr[(b3 >> 4) & 3];
             if (nspr >= 128) break;
         }
-        if (__builtin_expect(trace && y == 16, 0)) LOGI("SFC spr trace: nspr=%d tm=%02X obsel=%02X oam0=%d,%d", nspr, tm, obsel, oam[0], oam[1]);   // R911
+        if (__builtin_expect(trace && y == 16, 0)) LOGI("SFC spr trace: nspr=%d tm=%02X obsel=%02X oam0=%d,%d", nspr, tm, obsel, oam[0], oam[1]);
     }
 
-    // R1818: 扫描线级常量外提（消除 256 像素内层循环重复算 BG 基址/字符基址/精灵基址）
+    // 扫描线级常量外提
     u32 bgMapBase[4] = {}, bgCb[4] = {};
     int bgSize[4] = {}, bgWMask[4] = {}, bgHMask[4] = {};
     for (int bg = 0; bg < nbg; bg++) {
@@ -1627,242 +1642,377 @@ void SFC::RenderLine(int y)
     }
     const u32 sprBase = (u32)(obsel & 7) << 13;
     const u32 sprGap  = (u32)((obsel >> 3) & 3) << 12;
+    const int mosSize = (mosaic >> 4) & 0x0F;
+    const u8  mosEn   = mosaic & 0x0F;
 
-    // ================= ★ 第 110 轮：窗口 / 马赛克 / 色彩运算 =================
-    const int mosSize = (mosaic >> 4) & 0x0F;          // 0=1x1 .. 15=16x16
-    const u8  mosEn   = mosaic & 0x0F;                 // bit0-3 = BG1-BG4
+    const int mathSel = (cgwsel >> 4) & 3;
+    const int forceSel = (cgwsel >> 6) & 3;
+    const bool subFromScreen = (cgwsel & 0x02) != 0;
+    const bool needSub = subFromScreen && (ts != 0) && (mathSel != 3) && ((cgadsub & 0x3F) != 0);
 
-    // 窗口选择字：层号 0-3=BG1-4，4=OBJ，5=MATH
-    auto winSel = [&](int layer) -> int {
-        if (layer < 2) return (window[0] >> (layer * 4)) & 0x0F;
-        if (layer < 4) return (window[1] >> ((layer - 2) * 4)) & 0x0F;
-        if (layer == 4) return window[2] & 0x0F;
-        return (window[2] >> 4) & 0x0F;                 // MATH
-    };
-    // 某层在某列是否落在"最终窗口区域"内
-    auto winInside = [&](int x, int layer) -> bool {
-        int sel = winSel(layer);
-        int w1 = sel & 3, w2 = (sel >> 2) & 3;
-        if (!w1 && !w2) return false;
-        bool in1 = (x >= window[3] && x <= window[4]);
-        bool in2 = (x >= window[5] && x <= window[6]);
-        bool a1 = false, a2 = false;
-        if (w1) a1 = (w1 == 1) ? in1 : !in1;
-        if (w2) a2 = (w2 == 1) ? in2 : !in2;
-        int logic = (layer < 4) ? ((wbglog >> (layer * 2)) & 3)
-                                : ((wobjlog >> (layer == 4 ? 0 : 2)) & 3);
-        if (w1 && w2) {
-            switch (logic) {
-            case 0: return a1 || a2;      // OR
-            case 1: return a1 && a2;      // AND
-            case 2: return a1 != a2;      // XOR
-            default: return a1 == a2;     // XNOR
+    // 预计算激活的窗口掩码（仅当该层启用了窗口时才计算，常见扫描线零开销）
+    u8 winMask[6][256];
+    bool winActive[6] = {};
+    const u8 anyLayerWinMask = (u8)((tmw & tm) | (needSub ? (tsw & ts) : 0));
+    const bool needMathWin = (mathSel == 1 || mathSel == 2 || forceSel == 1 || forceSel == 2);
+    if ((anyLayerWinMask || needMathWin) && ((window[0] | window[1] | window[2]) != 0)) {
+        const int w1l = window[3], w1r = window[4];
+        const int w2l = window[5], w2r = window[6];
+        for (int layer = 0; layer < 6; ++layer) {
+            if (layer < 5 && !(anyLayerWinMask & (1u << layer))) continue;
+            if (layer == 5 && !needMathWin) continue;
+            const int sel = (layer < 2) ? ((window[0] >> (layer * 4)) & 0x0F)
+                          : (layer < 4) ? ((window[1] >> ((layer - 2) * 4)) & 0x0F)
+                          : (layer == 4) ? (window[2] & 0x0F) : ((window[2] >> 4) & 0x0F);
+            const int w1 = sel & 3, w2 = (sel >> 2) & 3;
+            if (!w1 && !w2) continue;
+            winActive[layer] = true;
+            const int logic = (layer < 4) ? ((wbglog >> (layer * 2)) & 3)
+                                          : ((wobjlog >> (layer == 4 ? 0 : 2)) & 3);
+            for (int x = 0; x < 256; ++x) {
+                const bool in1 = (x >= w1l && x <= w1r);
+                const bool in2 = (x >= w2l && x <= w2r);
+                const bool a1 = w1 ? ((w1 == 1) ? in1 : !in1) : false;
+                const bool a2 = w2 ? ((w2 == 1) ? in2 : !in2) : false;
+                bool inside;
+                if (w1 && w2) {
+                    if (logic == 0) inside = a1 || a2;
+                    else if (logic == 1) inside = a1 && a2;
+                    else if (logic == 2) inside = a1 != a2;
+                    else inside = a1 == a2;
+                } else {
+                    inside = w1 ? a1 : a2;
+                }
+                winMask[layer][x] = inside ? 1u : 0u;
             }
         }
-        return w1 ? a1 : a2;
-    };
+    }
 
-    // 单屏寻源：mask = 主屏 TM / 副屏 TS；tmwsel = TMW / TSW（窗口内禁用位）
-    // layer 输出：0-3=BG1-4、4=OBJ、6=无（背景）
-    auto resolve = [&](int x, int y, u8 mask, u8 tmwsel, int& layer, int& cidx) {
-        int bestP = -1;
-        layer = 6; cidx = 0;
-        for (int bg = 0; bg < nbg; bg++) {
-            if (!bpp[bg] || !(mask & (1 << bg))) continue;
-            if (((tmwsel >> bg) & 1) && winInside(x, bg)) continue;
-            // 马赛克：按屏幕格取左上角像素
-            int sx0 = x, sy0 = y;
-            if (mosSize && (mosEn & (1 << bg))) {
-                sx0 = x - (x % (mosSize + 1));
-                sy0 = y - (y % (mosSize + 1));
-            }
-            int pix = 0, pal = 0, prio = 0, cio = 0;
+    // 图层优先 + 瓦片跨度扫描线合成器（每 8 像素仅取一次 tilemap 与位平面，跳过空瓦片）
+    auto renderScreen = [&](u8 mask, u8 tmwsel, u8 outLayer[256], u8 outCidx[256]) {
+        s8 bestP[256];
+        std::memset(bestP, -1, 256);
+        std::memset(outLayer, 6, 256);
+        std::memset(outCidx, 0, 256);
+        if (!mask) return;
+
+        for (int bg = 0; bg < nbg; ++bg) {
+            const int bgBpp = bpp[bg];
+            if (!bgBpp || !(mask & (1u << bg))) continue;
+            const bool bgWin = ((tmwsel >> bg) & 1u) != 0 && winActive[bg];
+            const u8* const wBuf = bgWin ? winMask[bg] : nullptr;
+            const bool mosBg = (mosSize != 0) && ((mosEn & (1u << bg)) != 0);
+
             if (mode == 7 && bg == 0) {
-                s32 cx = (s32)sx0 - m7x + m7hofs;
-                s32 cy = (s32)sy0 - m7y + m7vofs;
-                s32 ox = (((s32)(s16)m7a * cx) + ((s32)(s16)m7b * cy)) >> 8;
-                s32 oy = (((s32)(s16)m7c * cx) + ((s32)(s16)m7d * cy)) >> 8;
-                ox += m7x; oy += m7y;
-                if (m7sel & 1) ox = 255 - ox;
-                if (m7sel & 2) oy = 255 - oy;
-                int over = (m7sel >> 6) & 3;
-                if (ox < 0 || ox >= 1024 || oy < 0 || oy >= 1024) {
-                    if (over == 2) continue;
-                    if (over == 3) { ox = 0; oy = 0; }
-                    else { ox &= 1023; oy &= 1023; }
+                const int sy0 = mosBg ? (y - (y % (mosSize + 1))) : y;
+                const s32 a7 = (s32)(s16)m7a, b7 = (s32)(s16)m7b;
+                const s32 c7 = (s32)(s16)m7c, d7 = (s32)(s16)m7d;
+                const s32 cy = (s32)sy0 - m7y + m7vofs;
+                const int over = (m7sel >> 6) & 3;
+                const bool flipX = (m7sel & 1) != 0;
+                const bool flipY = (m7sel & 2) != 0;
+                s32 accX = a7 * ((s32)0 - m7x + m7hofs) + b7 * cy;
+                s32 accY = c7 * ((s32)0 - m7x + m7hofs) + d7 * cy;
+                for (int x = 0; x < 256; ++x) {
+                    if (wBuf && wBuf[x]) { accX += a7; accY += c7; continue; }
+                    s32 ox, oy;
+                    if (!mosBg) {
+                        ox = (accX >> 8) + m7x;
+                        oy = (accY >> 8) + m7y;
+                        accX += a7;
+                        accY += c7;
+                    } else {
+                        const s32 cx = (s32)(x - (x % (mosSize + 1))) - m7x + m7hofs;
+                        ox = ((a7 * cx + b7 * cy) >> 8) + m7x;
+                        oy = ((c7 * cx + d7 * cy) >> 8) + m7y;
+                    }
+                    if (flipX) ox = 255 - ox;
+                    if (flipY) oy = 255 - oy;
+                    if (ox < 0 || ox >= 1024 || oy < 0 || oy >= 1024) {
+                        if (over == 2) continue;
+                        if (over == 3) { ox = 0; oy = 0; }
+                        else { ox &= 1023; oy &= 1023; }
+                    }
+                    const u8 tile = (u8)(vram[(((oy >> 3) & 127) * 128 + ((ox >> 3) & 127)) & 0x7FFF] & 0xFF);
+                    const int pix = (vram[(tile * 64 + (oy & 7) * 8 + (ox & 7)) & 0x7FFF] >> 8) & 0xFF;
+                    if (!pix) continue;
+                    const s8 prio = (s8)(baseP[0] + ((tile & 0x80) ? 1 : 0));
+                    if (prio > bestP[x]) { bestP[x] = prio; outLayer[x] = 0; outCidx[x] = (u8)pix; }
                 }
-                int tx = (ox >> 3) & 127, ty = (oy >> 3) & 127;
-                u8 tile = (u8)(vram[(ty * 128 + tx) & 0x7FFF] & 0xFF);
-                int px = ox & 7, py = oy & 7;
-                pix = (vram[(tile * 64 + py * 8 + px) & 0x7FFF] >> 8) & 0xFF;
-                prio = baseP[bg] + ((tile & 0x80) ? 1 : 0);
-                if (!pix) continue;
-                cio = pix;
+                continue;
+            }
+
+            const bool bigTile = (bgmode & (0x10 << bg)) != 0;
+            const int size = bgSize[bg];
+            const u32 mapBase = bgMapBase[bg];
+            const u32 cb = bgCb[bg];
+            const int hofs = bghofs[bg];
+            const int vofs = bgvofs[bg];
+            const int mode0PBase = (mode == 0) ? (bg * 0x20) : 0;
+            const s8 loPrio = (mode == 1) ? (bg == 0 ? 6 : (bg == 1 ? 5 : 1)) : (s8)baseP[bg];
+            const s8 hiPrio = (mode == 1) ? (bg == 0 ? 9 : (bg == 1 ? 8 : ((bgmode & 8) ? 11 : 3))) : (s8)(baseP[bg] + 1);
+
+            if (!mosBg && !bigTile) {
+                const int wMask = bgWMask[bg];
+                const int hMask = bgHMask[bg];
+                const int sy = (y + vofs) & hMask;
+                const u32 screenY = (size >= 2 && sy >= 256) ? (size == 3 ? 0x800u : 0x400u) : 0u;
+                const u32 rowBase = mapBase + screenY + (u32)((sy & 255) >> 3) * 32u;
+                const int pyRaw = sy & 7;
+                const int tileMask = (bgBpp == 8) ? 0x1FF : 0x3FF;
+
+                int x = 0;
+                while (x < 256) {
+                    const int sx = (x + hofs) & wMask;
+                    const int fineX = sx & 7;
+                    int span = 8 - fineX;
+                    if (x + span > 256) span = 256 - x;
+
+                    const u32 screenX = ((size & 1) && sx >= 256) ? 0x400u : 0u;
+                    const u32 mapAddr = rowBase + screenX + (u32)((sx & 255) >> 3);
+                    const u16 entry = vram[mapAddr & 0x7FFF];
+                    const int tile = entry & tileMask;
+                    const int pal = (entry >> 10) & 7;
+                    const s8 prio = (entry & 0x2000) ? hiPrio : loPrio;
+                    const int py = (entry & 0x8000) ? (7 - pyRaw) : pyRaw;
+                    const bool hflip = (entry & 0x4000) != 0;
+
+                    if (bgBpp == 2) {
+                        const u16 w0 = vram[(cb + (u32)tile * 8u + (u32)py) & 0x7FFF];
+                        if (w0 != 0) {
+                            const u8 pbase = (u8)(mode0PBase + pal * 4);
+                            for (int k = 0; k < span; ++k) {
+                                const int xx = x + k;
+                                if (wBuf && wBuf[xx]) continue;
+                                const int bit = hflip ? (fineX + k) : (7 - (fineX + k));
+                                const int pix = (int)((w0 >> bit) & 1u) | (int)(((w0 >> (8 + bit)) & 1u) << 1);
+                                if (pix && prio > bestP[xx]) {
+                                    bestP[xx] = prio; outLayer[xx] = (u8)bg; outCidx[xx] = (u8)(pbase + pix);
+                                }
+                            }
+                        }
+                    } else if (bgBpp == 4) {
+                        const u32 ta = cb + (u32)tile * 16u + (u32)py;
+                        const u16 w0 = vram[ta & 0x7FFF];
+                        const u16 w1 = vram[(ta + 8u) & 0x7FFF];
+                        if ((w0 | w1) != 0) {
+                            const u8 pbase = (u8)(mode0PBase + pal * 16);
+                            for (int k = 0; k < span; ++k) {
+                                const int xx = x + k;
+                                if (wBuf && wBuf[xx]) continue;
+                                const int bit = hflip ? (fineX + k) : (7 - (fineX + k));
+                                const int pix = (int)((w0 >> bit) & 1u) | (int)(((w0 >> (8 + bit)) & 1u) << 1)
+                                              | (int)(((w1 >> bit) & 1u) << 2) | (int)(((w1 >> (8 + bit)) & 1u) << 3);
+                                if (pix && prio > bestP[xx]) {
+                                    bestP[xx] = prio; outLayer[xx] = (u8)bg; outCidx[xx] = (u8)(pbase + pix);
+                                }
+                            }
+                        }
+                    } else {
+                        const u32 ta = cb + (u32)tile * 32u + (u32)py;
+                        const u16 w0 = vram[ta & 0x7FFF];
+                        const u16 w1 = vram[(ta + 8u) & 0x7FFF];
+                        const u16 w2 = vram[(ta + 16u) & 0x7FFF];
+                        const u16 w3 = vram[(ta + 24u) & 0x7FFF];
+                        if ((w0 | w1 | w2 | w3) != 0) {
+                            for (int k = 0; k < span; ++k) {
+                                const int xx = x + k;
+                                if (wBuf && wBuf[xx]) continue;
+                                const int bit = hflip ? (fineX + k) : (7 - (fineX + k));
+                                const int pix = (int)((w0 >> bit) & 1u) | (int)(((w0 >> (8 + bit)) & 1u) << 1)
+                                              | (int)(((w1 >> bit) & 1u) << 2) | (int)(((w1 >> (8 + bit)) & 1u) << 3)
+                                              | (int)(((w2 >> bit) & 1u) << 4) | (int)(((w2 >> (8 + bit)) & 1u) << 5)
+                                              | (int)(((w3 >> bit) & 1u) << 6) | (int)(((w3 >> (8 + bit)) & 1u) << 7);
+                                if (pix && prio > bestP[xx]) {
+                                    bestP[xx] = prio; outLayer[xx] = (u8)bg; outCidx[xx] = (u8)pix;
+                                }
+                            }
+                        }
+                    }
+                    x += span;
+                }
             } else {
-                const bool bigTile = (bgmode & (0x10 << bg)) != 0;   // R1863: BGMODE bit4-7 16x16 大瓦片模式
-                const int size = bgSize[bg];
+                // 马赛克或 16x16 大瓦片回退路径（语义与逐像素版 100% 一致）
                 const int wMask = bigTile ? ((size & 1) ? 1023 : 511) : bgWMask[bg];
                 const int hMask = bigTile ? ((size & 2) ? 1023 : 511) : bgHMask[bg];
-                const int sx = (sx0 + bghofs[bg]) & wMask;
-                const int sy = (sy0 + bgvofs[bg]) & hMask;
                 const int scrSpan = bigTile ? 512 : 256;
-                int screen = 0;
-                if (size == 1) screen = (sx >= scrSpan) ? 1 : 0;
-                else if (size == 2) screen = (sy >= scrSpan) ? 1 : 0;
-                else if (size == 3) screen = (sx >= scrSpan ? 1 : 0) + (sy >= scrSpan ? 2 : 0);
-                const int lx = sx & (scrSpan - 1), ly = sy & (scrSpan - 1);
-                const u32 mapAddr = bgMapBase[bg] + (u32)screen * 0x400 + (u32)(ly >> (bigTile ? 4 : 3)) * 32 + (u32)(lx >> (bigTile ? 4 : 3));
-                const u16 entry = vram[mapAddr & 0x7FFF];
-                int tile = (bpp[bg] == 8) ? (entry & 0x1FF) : (entry & 0x3FF);
-                pal = (entry >> 10) & 7;
-                const bool hiP = (entry & 0x2000) != 0;
-                if (mode == 1) {
-                    if (bg == 0)      prio = hiP ? 9 : 6;
-                    else if (bg == 1) prio = hiP ? 8 : 5;
-                    else              prio = hiP ? ((bgmode & 8) ? 11 : 3) : 1;
-                } else {
-                    prio = baseP[bg] + (hiP ? 1 : 0);
-                }
-                int px, py;
-                if (bigTile) {
-                    int bx = lx & 15, by = ly & 15;
-                    if (entry & 0x4000) bx = 15 - bx;
-                    if (entry & 0x8000) by = 15 - by;
-                    tile = (tile + (bx >> 3) + ((by >> 3) << 4)) & ((bpp[bg] == 8) ? 0x1FF : 0x3FF);
-                    px = bx & 7; py = by & 7;
-                } else {
-                    px = lx & 7; py = ly & 7;
-                    if (entry & 0x4000) px = 7 - px;
-                    if (entry & 0x8000) py = 7 - py;
-                }
-                const u32 cb = bgCb[bg];
-                const int bit = 7 - px;
-                if (bpp[bg] == 2) {
-                    u16 w = vram[(cb + (u32)tile * 8 + (u32)py) & 0x7FFF];
-                    pix = (int)((w >> bit) & 1) | (int)(((w >> (8 + bit)) & 1) << 1);
-                    if (__builtin_expect(trace && y == 0 && x == 7, 0)) LOGI("SFC bg trace: bg=%d mapAddr=%05X entry=%04X tile=%d pal=%d cb=%05X pix=%d", bg, mapAddr, entry, tile, pal, cb, pix);   // R905
-                } else if (bpp[bg] == 4) {
-                    u16 w0 = vram[(cb + (u32)tile * 16 + (u32)py) & 0x7FFF];
-                    u16 w1 = vram[(cb + (u32)tile * 16 + 8 + (u32)py) & 0x7FFF];
-                    pix = (int)((w0 >> bit) & 1) | (int)(((w0 >> (8 + bit)) & 1) << 1)
-                        | (int)(((w1 >> bit) & 1) << 2) | (int)(((w1 >> (8 + bit)) & 1) << 3);
-                } else {
-                    u16 w0 = vram[(cb + (u32)tile * 32 + (u32)py) & 0x7FFF];
-                    u16 w1 = vram[(cb + (u32)tile * 32 + 8 + (u32)py) & 0x7FFF];
-                    u16 w2 = vram[(cb + (u32)tile * 32 + 16 + (u32)py) & 0x7FFF];
-                    u16 w3 = vram[(cb + (u32)tile * 32 + 24 + (u32)py) & 0x7FFF];
-                    pix = (int)((w0 >> bit) & 1) | (int)(((w0 >> (8 + bit)) & 1) << 1)
-                        | (int)(((w1 >> bit) & 1) << 2) | (int)(((w1 >> (8 + bit)) & 1) << 3)
-                        | (int)(((w2 >> bit) & 1) << 4) | (int)(((w2 >> (8 + bit)) & 1) << 5)
-                        | (int)(((w3 >> bit) & 1) << 6) | (int)(((w3 >> (8 + bit)) & 1) << 7);
-                }
-                if (!pix) continue;
-                if (bpp[bg] == 8) cio = pix;
-                else {
-                    int pbase = (mode == 0) ? (bg * 0x20) : 0;
-                    cio = pbase + pal * (bpp[bg] == 4 ? 16 : 4) + pix;
+                const int sy0 = mosBg ? (y - (y % (mosSize + 1))) : y;
+                const int sy = (sy0 + vofs) & hMask;
+                const int ly = sy & (scrSpan - 1);
+                const int tileMask = (bgBpp == 8) ? 0x1FF : 0x3FF;
+                for (int x = 0; x < 256; ++x) {
+                    if (wBuf && wBuf[x]) continue;
+                    const int sx0 = mosBg ? (x - (x % (mosSize + 1))) : x;
+                    const int sx = (sx0 + hofs) & wMask;
+                    int screen = 0;
+                    if (size == 1) screen = (sx >= scrSpan) ? 1 : 0;
+                    else if (size == 2) screen = (sy >= scrSpan) ? 1 : 0;
+                    else if (size == 3) screen = (sx >= scrSpan ? 1 : 0) + (sy >= scrSpan ? 2 : 0);
+                    const int lx = sx & (scrSpan - 1);
+                    const u32 mapAddr = mapBase + (u32)screen * 0x400u
+                                      + (u32)(ly >> (bigTile ? 4 : 3)) * 32u + (u32)(lx >> (bigTile ? 4 : 3));
+                    const u16 entry = vram[mapAddr & 0x7FFF];
+                    int tile = entry & tileMask;
+                    const int pal = (entry >> 10) & 7;
+                    const s8 prio = (entry & 0x2000) ? hiPrio : loPrio;
+                    int px, py;
+                    if (bigTile) {
+                        int bx = lx & 15, by = ly & 15;
+                        if (entry & 0x4000) bx = 15 - bx;
+                        if (entry & 0x8000) by = 15 - by;
+                        tile = (tile + (bx >> 3) + ((by >> 3) << 4)) & tileMask;
+                        px = bx & 7; py = by & 7;
+                    } else {
+                        px = lx & 7; py = ly & 7;
+                        if (entry & 0x4000) px = 7 - px;
+                        if (entry & 0x8000) py = 7 - py;
+                    }
+                    const int bit = 7 - px;
+                    int pix = 0;
+                    if (bgBpp == 2) {
+                        const u16 w0 = vram[(cb + (u32)tile * 8u + (u32)py) & 0x7FFF];
+                        pix = (int)((w0 >> bit) & 1u) | (int)(((w0 >> (8 + bit)) & 1u) << 1);
+                    } else if (bgBpp == 4) {
+                        const u32 ta = cb + (u32)tile * 16u + (u32)py;
+                        const u16 w0 = vram[ta & 0x7FFF], w1 = vram[(ta + 8u) & 0x7FFF];
+                        pix = (int)((w0 >> bit) & 1u) | (int)(((w0 >> (8 + bit)) & 1u) << 1)
+                            | (int)(((w1 >> bit) & 1u) << 2) | (int)(((w1 >> (8 + bit)) & 1u) << 3);
+                    } else {
+                        const u32 ta = cb + (u32)tile * 32u + (u32)py;
+                        const u16 w0 = vram[ta & 0x7FFF], w1 = vram[(ta + 8u) & 0x7FFF];
+                        const u16 w2 = vram[(ta + 16u) & 0x7FFF], w3 = vram[(ta + 24u) & 0x7FFF];
+                        pix = (int)((w0 >> bit) & 1u) | (int)(((w0 >> (8 + bit)) & 1u) << 1)
+                            | (int)(((w1 >> bit) & 1u) << 2) | (int)(((w1 >> (8 + bit)) & 1u) << 3)
+                            | (int)(((w2 >> bit) & 1u) << 4) | (int)(((w2 >> (8 + bit)) & 1u) << 5)
+                            | (int)(((w3 >> bit) & 1u) << 6) | (int)(((w3 >> (8 + bit)) & 1u) << 7);
+                    }
+                    if (!pix) continue;
+                    if (prio > bestP[x]) {
+                        bestP[x] = prio;
+                        outLayer[x] = (u8)bg;
+                        outCidx[x] = (bgBpp == 8) ? (u8)pix : (u8)(mode0PBase + pal * (bgBpp == 4 ? 16 : 4) + pix);
+                    }
                 }
             }
-            if (prio > bestP) { bestP = prio; layer = bg; cidx = cio; }
         }
 
-        // ---- 精灵（真机按 OAM 下标先后取首个非透明像素，再与 BG 比 prio）----
-        if (nspr > 0 && (mask & 0x10) && !(((tmwsel >> 4) & 1) && winInside(x, 4))) {
-            for (int i = 0; i < nspr; i++) {
+        // 精灵层：按 OAM 顺序首个非透明像素锁死该列（sprHit[x]=1），再与 BG 比 prio
+        if (nspr > 0 && (mask & 0x10)) {
+            const bool sprWin = ((tmwsel >> 4) & 1u) != 0 && winActive[4];
+            const u8* const wBuf = sprWin ? winMask[4] : nullptr;
+            u8 sprHit[256] = {};
+            for (int i = 0; i < nspr; ++i) {
                 const Spr& s = lspr[i];
-                if (x < s.x || x >= s.x + s.w) continue;
-                int tx = x - s.x, ty = (y - s.y) & 0xFF;
-                if (s.attr & 0x40) tx = s.w - 1 - tx;
+                const int x0 = s.x < 0 ? 0 : s.x;
+                const int x1 = (s.x + s.w > 256) ? 256 : (s.x + s.w);
+                if (x0 >= x1) continue;
+                int ty = (y - s.y) & 0xFF;
                 if (s.attr & 0x80) ty = s.h - 1 - ty;
-                const int tile = (s.tile & 0x100)
-                               | ((((s.tile >> 4) + (ty >> 3)) & 0xF) << 4)
-                               | ((s.tile + (tx >> 3)) & 0xF);
-                const u32 tb = (tile >= 0x100) ? (sprBase + sprGap) : sprBase;
-                const int px = tx & 7, py = ty & 7;
-                const u16 w0 = vram[(tb + (u32)tile * 16 + (u32)py) & 0x7FFF];
-                const u16 w1 = vram[(tb + (u32)tile * 16 + 8 + (u32)py) & 0x7FFF];
-                const int bit = 7 - px;
-                const int pix = (int)((w0 >> bit) & 1) | (int)(((w0 >> (8 + bit)) & 1) << 1)
-                              | (int)(((w1 >> bit) & 1) << 2) | (int)(((w1 >> (8 + bit)) & 1) << 3);
-                if (!pix) continue;
-                if (s.prio >= bestP) { bestP = s.prio; layer = 4; cidx = 128 + s.pal * 16 + pix; }
-                break;
+                const int tileHi = s.tile & 0x100;
+                const int tileRow = (((s.tile >> 4) + (ty >> 3)) & 0xF) << 4;
+                const int py = ty & 7;
+                const u32 tb = tileHi ? (sprBase + sprGap) : sprBase;
+                const bool hflip = (s.attr & 0x40) != 0;
+                const u8 palBase = (u8)(128 + s.pal * 16);
+                const s8 sPrio = (s8)s.prio;
+
+                int x = x0;
+                while (x < x1) {
+                    const int tx = hflip ? (s.w - 1 - (x - s.x)) : (x - s.x);
+                    const int tileX = tx >> 3;
+                    const int px0 = tx & 7;
+                    int span = hflip ? (px0 + 1) : (8 - px0);
+                    if (x + span > x1) span = x1 - x;
+
+                    const int tile = tileHi | tileRow | ((s.tile + tileX) & 0xF);
+                    const u32 ta = tb + (u32)tile * 16u + (u32)py;
+                    const u16 w0 = vram[ta & 0x7FFF];
+                    const u16 w1 = vram[(ta + 8u) & 0x7FFF];
+                    if ((w0 | w1) != 0) {
+                        for (int k = 0; k < span; ++k) {
+                            const int xx = x + k;
+                            if (sprHit[xx]) continue;
+                            if (wBuf && wBuf[xx]) continue;
+                            const int px = hflip ? (px0 - k) : (px0 + k);
+                            const int bit = 7 - px;
+                            const int pix = (int)((w0 >> bit) & 1u) | (int)(((w0 >> (8 + bit)) & 1u) << 1)
+                                          | (int)(((w1 >> bit) & 1u) << 2) | (int)(((w1 >> (8 + bit)) & 1u) << 3);
+                            if (!pix) continue;
+                            sprHit[xx] = 1;
+                            if (sPrio >= bestP[xx]) {
+                                bestP[xx] = sPrio; outLayer[xx] = 4; outCidx[xx] = (u8)(palBase + pix);
+                            }
+                        }
+                    }
+                    x += span;
+                }
             }
         }
-        if (__builtin_expect(trace && y == 16 && x == 23, 0)) LOGI("SFC comp trace: layer=%d cidx=%d bestP=%d nspr=%d mask=%02X", layer, cidx, bestP, nspr, mask);   // R913
     };
 
-    // 单个 5 位通道的色彩运算
+    u8 mLayer[256], mIdx[256], sLayer[256], sIdx[256];
+    renderScreen(tm, tmw, mLayer, mIdx);
+    if (needSub) renderScreen(ts, tsw, sLayer, sIdx);
+
+    const u16 bg0Color = (u16)(cgram[0] & 0x7FFF);
+    const bool noColorMath = (forceSel == 0) && (mathSel == 3 || (cgadsub & 0x3F) == 0);
+
+    // 极速直出路径：满亮度 + 无色彩运算/强黑（覆盖绝大多数 2D/农田/对话框扫描线）
+    if (noColorMath && bright >= 15 && __builtin_expect(!trace, 1)) {
+        for (int x = 0; x < 256; ++x) {
+            const u16 mcol = (mLayer[x] != 6) ? (u16)(cgram[mIdx[x]] & 0x7FFF) : bg0Color;
+            dstRow[x] = s_sfc555to565[mcol];
+        }
+        return;
+    }
+
     auto cmix = [](int a, int b, bool sub, bool half) -> int {
         int r = sub ? (a - b) : (a + b);
-        if (half) r = r >> 1;
+        if (half) r >>= 1;
         return r < 0 ? 0 : (r > 31 ? 31 : r);
     };
 
-    const int mathSel = (cgwsel >> 4) & 3;      // 0=总是 1=窗口内 2=窗口外 3=从不
-    const int forceSel = (cgwsel >> 6) & 3;     // 同上口径的"强制主屏黑"
-    const bool subFromScreen = (cgwsel & 0x02) != 0;
-    // R1818: 无副屏参与色彩运算时跳过整条副屏 resolve 通道（节省 ~50% 逐像素开销，语义 100% 等价）
-    const bool needSub = subFromScreen && (ts != 0) && (mathSel != 3) && ((cgadsub & 0x3F) != 0);
-    const u16 bg0Color = (u16)(cgram[0] & 0x7FFF);
-    u16* const dstRow = fbSfc + y * 256;
+    const bool subOp = (cgadsub & 0x80) != 0;
+    const bool halfOp = (cgadsub & 0x40) != 0 && (cgwsel & 0x02) != 0;
+    const u8* const mathW = winActive[5] ? winMask[5] : nullptr;
 
-    for (int x = 0; x < 256; x++) {
-        int mLayer = 6, mIdx = 0, sLayer = 6, sIdx = 0;
-        if (tm != 0) resolve(x, y, tm, tmw, mLayer, mIdx);
-        if (needSub) resolve(x, y, ts, tsw, sLayer, sIdx);
+    for (int x = 0; x < 256; ++x) {
+        const u8 ml = mLayer[x];
+        const u8 mi = mIdx[x];
+        u16 mcol = (ml != 6) ? (u16)(cgram[mi] & 0x7FFF) : bg0Color;
+        const bool inWin = mathW ? (mathW[x] != 0) : false;
 
-        // ★ 第 110 轮：色彩运算全程走 **BGR555**（CGRAM 的原生色空间），
-        //   最后再转 RGB565 —— 混用两种色空间会得到完全无意义的像素（V1 曾得 0x7C00）。
-        u16 mcol = (mLayer != 6) ? (u16)(cgram[mIdx & 0xFF] & 0x7FFF) : bg0Color;
-        // 副屏颜色：CGWSEL.1 且有像素 ⇒ 副屏层；否则 ⇒ COLDATA 固定色（副屏背景色）
-        bool subIsFixed = !(subFromScreen && sLayer != 6);
-        u16 scol = subIsFixed ? fixedColor : (u16)(cgram[sIdx & 0xFF] & 0x7FFF);
-
-        // ---- 色彩运算开关 ----
-        bool mathOn;
-        if (mathSel == 0) mathOn = true;
-        else if (mathSel == 3) mathOn = false;
-        else {
-            bool inWin = winInside(x, 5);
-            mathOn = (mathSel == 1) ? inWin : !inWin;
-        }
         bool forceBlack;
         if (forceSel == 3) forceBlack = true;
         else if (forceSel == 0) forceBlack = false;
-        else {
-            bool inWin = winInside(x, 5);
-            forceBlack = (forceSel == 2) ? inWin : !inWin;
-        }
+        else forceBlack = (forceSel == 2) ? inWin : !inWin;
         if (forceBlack) mcol = 0;
 
-        // ---- 主屏像素是否是本层的"运算目标" ----
+        bool mathOn;
+        if (mathSel == 0) mathOn = true;
+        else if (mathSel == 3) mathOn = false;
+        else mathOn = (mathSel == 1) ? inWin : !inWin;
+
         bool target = false;
         if (mathOn) {
-            if (mLayer == 6) target = (cgadsub >> 5) & 1;                       // 背景
-            else if (mLayer == 4) {
-                int opal = (mIdx - 128) >> 4;                                    // 0..7
-                target = (opal >= 4) && ((cgadsub >> 4) & 1);                    // pal4-7 才可运算
-            } else target = (cgadsub >> mLayer) & 1;                             // BG1-4
+            if (ml == 6) target = ((cgadsub >> 5) & 1u) != 0;
+            else if (ml == 4) target = (((mi - 128) >> 4) >= 4) && (((cgadsub >> 4) & 1u) != 0);
+            else target = ((cgadsub >> ml) & 1u) != 0;
         }
 
         u16 out = mcol;
         if (mathOn && target) {
-            const bool sub = (cgadsub & 0x80) != 0;
-            // ★ 第 110 轮（V3a/V3b 用例钉死）：半色的抑制条件是"副屏来源 = 固定色"
-            //   且 **CGWSEL.1=0**（此时固定色是副屏背景）。CGWSEL.1=1 时固定色按
-            //   "非透明副屏像素"处理，除法照做 —— 原文见 fullsnes「Half-Color」段。
-            const bool half = (cgadsub & 0x40) != 0 && (cgwsel & 0x02) != 0;
-            int r = cmix(mcol & 31, scol & 31, sub, half);
-            int g = cmix((mcol >> 5) & 31, (scol >> 5) & 31, sub, half);
-            int b = cmix((mcol >> 10) & 31, (scol >> 10) & 31, sub, half);
+            const u16 scol = (needSub && sLayer[x] != 6) ? (u16)(cgram[sIdx[x]] & 0x7FFF) : fixedColor;
+            const int r = cmix(mcol & 31, scol & 31, subOp, halfOp);
+            const int g = cmix((mcol >> 5) & 31, (scol >> 5) & 31, subOp, halfOp);
+            const int b = cmix((mcol >> 10) & 31, (scol >> 10) & 31, subOp, halfOp);
             out = (u16)(r | (g << 5) | (b << 10));
         }
-        // BGR555 → RGB565（与 CgramColor 同一口径），再套亮度
-        const u32 r5 = out & 31, g5 = (out >> 5) & 31, b5 = (out >> 10) & 31;
-        const u32 g6 = (g5 << 1) | (g5 >> 4);
-        if (__builtin_expect(trace && y == 0 && x == 7, 0)) LOGI("SFC trace: layer=%d idx=%d mcol=%04X out=%04X bright=%d cg1=%04X cgwsel=%02X forceSel=%d", mLayer, mIdx, mcol, out, bright, cgram[1], cgwsel, forceSel);   // R903
-        const u16 rgb565 = (u16)((r5 << 11) | (g6 << 5) | b5);
+        if (__builtin_expect(trace && y == 0 && x == 7, 0)) {
+            LOGI("SFC trace: layer=%d idx=%d mcol=%04X out=%04X bright=%d cg1=%04X cgwsel=%02X forceSel=%d",
+                 (int)ml, (int)mi, mcol, out, bright, cgram[1], cgwsel, forceSel);
+        }
+        const u16 rgb565 = s_sfc555to565[out];
         dstRow[x] = (bright >= 15) ? rgb565 : ShadeColor(rgb565, bright);
     }
 }
@@ -1930,17 +2080,19 @@ void SFC::RunFrame()
             }
         }
         if (__builtin_expect(cyc >= nextApuCyc, 0)) {
-            u64 steps = (cyc - nextApuCyc) / 26u + 1u;
-            nextApuCyc += steps * 26u;
-            const u64 apuWant = apuFrameBase + (u64)((cyc - frameStart) * (u64)kSpcCyclesPerFrame / (u64)kFrameCycles);
+            nextApuCyc += 26u;
+            if (__builtin_expect(cyc >= nextApuCyc, 0)) {
+                nextApuCyc += ((cyc - nextApuCyc) / 26u + 1u) * 26u;
+            }
+            const u32 dt = (u32)(cyc - frameStart);
+            const u64 apuWant = apuFrameBase + ((u64)dt * (u64)kSpcCyclesPerFrame) / (u64)kFrameCycles;
             if (apu.cyc < apuWant) {
-                u64 d = apuWant - apu.cyc;
+                const u64 d = apuWant - apu.cyc;
                 apu.Run((int)(d > 4096u ? 4096u : d));
             }
         }
-        vCount = (u16)curLine;                                  // ★ 第 113 轮：V 计数跟随当前行
-        const u64 inLine = (curLine < 262) ? (cyc - curLineCyc) : ((cyc - frameStart) % kLineCycles);
-        hCount = (u16)(inLine * 6);                             // 行内 H 计数（近似到主时钟）
+        vCount = (u16)curLine;
+        hCount = (u16)((u32)(cyc - curLineCyc) * 6u);
         if (stopped) { cyc += kLineCycles; continue; }
         if (waiting) {
             if (nmiPending || (irqPending && !(p & FI))) waiting = false;

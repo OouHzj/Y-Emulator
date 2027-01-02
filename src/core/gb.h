@@ -126,3 +126,10 @@ public:
     void IoWr(u8 off, u8 v);
     void RenderLine(int y);         // ★ 第 84 轮：一行 BG+窗口+OBJ ⇒ fb（灰度档 0-3）
 };
+
+// 文件静态 CGB-001 LCD 色彩校正与零拷贝 bank 同步钩子（零新增 class GB 字段）
+void GbSetColorCorrection(bool on);
+bool GbGetColorCorrection();
+void GbConvertFbTo565(const u16* src555, u16* dst565, int count, bool isCgb);
+void GbSyncRomNForSave(GB& g);
+void GbInvalidateRomNCache(const GB& g);

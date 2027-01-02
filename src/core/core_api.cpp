@@ -353,7 +353,7 @@ int ScreenWidth() const override { return 160; }
     int ScreenHeight() const override { return 144; }
     const u16* GetScreen(int which) const override {
         if (which != 0) return nullptr;   // R1255: 越界返回 nullptr
-        for (int i = 0; i < 160 * 144; i++) conv[i] = C555to565(g_gb.fbC[i]);
+        GbConvertFbTo565(g_gb.fbC, conv, 160 * 144, g_gb.cgb);
         return conv;
     }
     void SetInput(const InputState& in) override {

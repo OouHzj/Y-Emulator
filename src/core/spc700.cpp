@@ -75,11 +75,12 @@ void SPC700::Reset()
 // ======================== 音频取用 ========================
 int SPC700::PopAudio(short* dst, int maxPairs)
 {
+    static_assert((kOutCap & (kOutCap - 1)) == 0, "kOutCap must be power of 2");
     int n = 0;
     while (n < maxPairs && outRd != outWr) {
         dst[n * 2] = outL[outRd];
         dst[n * 2 + 1] = outR[outRd];
-        outRd = (outRd + 1) % kOutCap;
+        outRd = (outRd + 1) & (kOutCap - 1);
         n++;
     }
     return n;
@@ -88,8 +89,8 @@ int SPC700::PopAudio(short* dst, int maxPairs)
 // ======================== 内存总线 ========================
 u8 SPC700::Rd(u16 adr)
 {
-    if (ramTestMode) return ram[adr];        // ★ 差分对拍：纯 RAM，不碰端口
-    if (adr >= 0x00F0 && adr <= 0x00FF) {
+    if (__builtin_expect(ramTestMode, 0)) return ram[adr];        // ★ 差分对拍：纯 RAM，不碰端口
+    if (__builtin_expect((adr & 0xFFF0u) == 0x00F0u, 0)) {
         switch (adr) {
         case 0x00F0: return testReg;
         case 0x00F1: return control;
@@ -106,14 +107,14 @@ u8 SPC700::Rd(u16 adr)
         }
         }
     }
-    if (adr >= 0xFFC0 && (control & 0x80)) return kIpl[adr - 0xFFC0];   // IPL ROM
+    if (__builtin_expect(adr >= 0xFFC0 && (control & 0x80), 0)) return kIpl[adr - 0xFFC0];   // IPL ROM
     return ram[adr];
 }
 
 void SPC700::Wr(u16 adr, u8 v)
 {
-    if (ramTestMode) { ram[adr] = v; return; }   // ★ 差分对拍：纯 RAM
-    if (adr >= 0x00F0 && adr <= 0x00FF) {
+    if (__builtin_expect(ramTestMode, 0)) { ram[adr] = v; return; }   // ★ 差分对拍：纯 RAM
+    if (__builtin_expect((adr & 0xFFF0u) == 0x00F0u, 0)) {
         switch (adr) {
         case 0x00F0: testReg = v; break;
         case 0x00F1:
@@ -153,8 +154,8 @@ void SPC700::Tick(int cycles)
         dsp.Sample();
         outL[outWr] = dsp.outL;
         outR[outWr] = dsp.outR;
-        outWr = (outWr + 1) % kOutCap;
-        if (outWr == outRd) outRd = (outRd + 1) % kOutCap;     // 环满覆盖最旧
+        outWr = (outWr + 1) & (kOutCap - 1);
+        if (outWr == outRd) outRd = (outRd + 1) & (kOutCap - 1);     // 环满覆盖最旧
     }
 
     for (int i = 0; i < 3; i++) {

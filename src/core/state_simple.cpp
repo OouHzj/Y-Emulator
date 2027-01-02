@@ -156,6 +156,8 @@ bool NES::SerializeState(std::vector<u8>& buf, bool saving)
 //   旧的 32KB 内容，所以按"照存"处理（32KB 的代价换"绝不可能错"）。
 bool GB::SerializeState(std::vector<u8>& buf, bool saving)
 {
+    if (saving) GbSyncRomNForSave(*this);
+    else GbInvalidateRomNCache(*this);
     size_t szIn = buf.size();
     Blk sb(buf, 0, saving);
     if (!Header(sb, "GBX", 2)) return false;   // R1790: +btns, GbNoise::timer u32

@@ -92,32 +92,47 @@ void SDSP::DecodeBlock(int ch)
     int filter = (hdr >> 2) & 0x03;
     int flags = hdr & 0x03;
 
-    // 解码 16 个半字节（每字节高半字节在前）
+    // 解码 16 个半字节（每字节高半字节在前，将 filter 分支外提到循环外）
+    int old = x.old, older = x.older;
+    auto decodeSample = [&](int s) -> int {
+        return (shift <= 12) ? ((s << shift) >> 1) : (((s >> 3) << 12) >> 1);
+    };
+    int raw16[16];
     for (int i = 0; i < 8; i++) {
         const u8 byte = aram[(base + 1 + i) & 0xFFFF];
-        for (int h = 0; h < 2; h++) {
-            int nib = h ? (byte & 0x0F) : (byte >> 4);
-            int s = (nib >= 8) ? (nib - 16) : nib;
-            int raw;
-            if (shift <= 12) raw = (s << shift) >> 1;
-            else {                                  // 13..15：按 shift=12 且 nibble 算术右移 3 位
-                int n2 = s >> 3;
-                raw = (n2 << 12) >> 1;
-            }
-            // 滤波器（用旧值 old/older）
-            int out;
-            switch (filter) {
-            case 0: out = raw; break;
-            case 1: out = raw + x.old + ((-x.old) >> 4); break;
-            case 2: out = raw + 2 * x.old + ((-3 * x.old) >> 5) - x.older + (x.older >> 4); break;
-            default: out = raw + 2 * x.old + ((-13 * x.old) >> 6) - x.older + ((3 * x.older) >> 4); break;
-            }
-            out = Clamp15(out);
-            x.older = x.old;
-            x.old = out;
-            x.bufp[i * 2 + h] = out;
-        }
+        const int hi = (int)(byte >> 4);
+        const int lo = (int)(byte & 0x0F);
+        raw16[i * 2]     = decodeSample(hi >= 8 ? hi - 16 : hi);
+        raw16[i * 2 + 1] = decodeSample(lo >= 8 ? lo - 16 : lo);
     }
+    switch (filter) {
+    case 0:
+        for (int k = 0; k < 16; ++k) {
+            const int out = Clamp15(raw16[k]);
+            older = old; old = out; x.bufp[k] = out;
+        }
+        break;
+    case 1:
+        for (int k = 0; k < 16; ++k) {
+            const int out = Clamp15(raw16[k] + old + ((-old) >> 4));
+            older = old; old = out; x.bufp[k] = out;
+        }
+        break;
+    case 2:
+        for (int k = 0; k < 16; ++k) {
+            const int out = Clamp15(raw16[k] + 2 * old + ((-3 * old) >> 5) - older + (older >> 4));
+            older = old; old = out; x.bufp[k] = out;
+        }
+        break;
+    default:
+        for (int k = 0; k < 16; ++k) {
+            const int out = Clamp15(raw16[k] + 2 * old + ((-13 * old) >> 6) - older + ((3 * older) >> 4));
+            older = old; old = out; x.bufp[k] = out;
+        }
+        break;
+    }
+    x.old = old;
+    x.older = older;
 
     // 下一块地址 / 循环
     if (flags == 1 || flags == 3) {
@@ -228,51 +243,46 @@ void SDSP::Sample()
 
     int mixL = 0, mixR = 0;
     int voiceEchoL = 0, voiceEchoR = 0;   // ★ 第 112 轮：EON 声道的干声之和
+    const u8 pmon = reg[0x2D], non = reg[0x3D], eon = reg[0x4D];
     for (int c = 0; c < 8; c++) {
         Voice& x = v[c];
         StepEnvelope(c);
 
         // 音高推进：每输出样本前进 pitch/1000h 个 BRR 样本
-        int pitch = (reg[(c << 4) | 0x02] | ((reg[(c << 4) | 0x03] & 0x3F) << 8)) & 0x3FFF;
+        const int rbase = c << 4;
+        int pitch = (reg[rbase | 0x02] | ((reg[rbase | 0x03] & 0x3F) << 8)) & 0x3FFF;
 
-        // ★ 第 114 轮：音高调制（PMON，寄存器 2Dh，只对声道 1..7 有效）
-        //   原文公式：Factor = VxOUTX(x-1)（**15 位**样本，不是 8 位 OUTX 寄存器）
-        //            Factor = (Factor SAR 4) + 400h   ⇒ 0.00..1.99
-        //            Step   = (Step * Factor) SAR 10
-        //   典型效果：前一声道是方波时，本声道音高在两半周之间大幅摆动（"咆哮"音色）。
-        if (c > 0 && (reg[0x2D] & (1 << c))) {
+        if (c > 0 && (pmon & (1 << c))) {
             int factor = (v[c - 1].lastOut >> 4) + 0x400;
             if (factor < 0) factor = 0;
             if (factor > 0x7FF) factor = 0x7FF;
             pitch = (pitch * factor) >> 10;
         }
         x.frac += pitch;
-        while (x.frac >= 0x1000) {
-            x.frac -= 0x1000;
-            x.bufPos++;
-            if (x.bufPos >= 16) DecodeBlock(c);      // 块耗尽 ⇒ 解码下一块
+        if (__builtin_expect(x.frac >= 0x1000, 0)) {
+            do {
+                x.frac -= 0x1000;
+                x.bufPos++;
+                if (x.bufPos >= 16) DecodeBlock(c);
+            } while (x.frac >= 0x1000);
         }
 
         if (x.env == 0) {
             x.lastOut = 0;
             continue;
         }
-        int s;
-        if (reg[0x3D] & (1 << c)) {                  // NON：用噪声替换采样
-            s = noiseLevel;
-        } else {
-            s = Gauss(c, x.frac);
-        }
+        const int s0 = (non & (1 << c)) ? noiseLevel : Gauss(c, x.frac);
         // 包络（11 位）缩放，得到 15 位
-        x.lastOut = (s * x.env) >> 11;
-        s = x.lastOut;
+        const int s = (s0 * x.env) >> 11;
+        x.lastOut = s;
 
-        const int voll = (s8)reg[(c << 4) | 0x00];
-        const int volr = (s8)reg[(c << 4) | 0x01];
-        mixL += (s * voll) >> 7;
-        mixR += (s * volr) >> 7;
-        // ★ 第 112 轮：EON 位选中的声道同时喂给回声输入
-        if (reg[0x4D] & (1 << c)) { voiceEchoL += (s * voll) >> 7; voiceEchoR += (s * volr) >> 7; }
+        const int voll = (s8)reg[rbase | 0x00];
+        const int volr = (s8)reg[rbase | 0x01];
+        const int outVL = (s * voll) >> 7;
+        const int outVR = (s * volr) >> 7;
+        mixL += outVL;
+        mixR += outVR;
+        if (eon & (1 << c)) { voiceEchoL += outVL; voiceEchoR += outVR; }
     }
 
     // 主音量（8 位有符号）

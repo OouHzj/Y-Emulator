@@ -78,6 +78,22 @@ public:
 
     void Reset();
     void Tick(GB& g, u32 t);            // 每条指令后推进（频率定时器 + 帧序列器 + 产样）
+    inline void TickFast(GB& g, u32 t) {
+        if (__builtin_expect(cycAcc + t < 64u && seqTimer + t < 8192u &&
+                             (!sq[0].on || sq[0].timer >= t) &&
+                             (!sq[1].on || sq[1].timer >= t) &&
+                             (!wave.on  || wave.timer  >= t) &&
+                             (!noise.on || noise.timer >= t), 1)) {
+            cycAcc += t;
+            seqTimer = (u16)(seqTimer + t);
+            if (sq[0].on) sq[0].timer = (u16)(sq[0].timer - t);
+            if (sq[1].on) sq[1].timer = (u16)(sq[1].timer - t);
+            if (wave.on)  wave.timer  = (u16)(wave.timer  - t);
+            if (noise.on) noise.timer -= t;
+            return;
+        }
+        Tick(g, t);
+    }
     u8  IoRd(u8 off);
     void IoWr(GB& g, u8 off, u8 v);
     int  PopOut(int max, short* dst);
