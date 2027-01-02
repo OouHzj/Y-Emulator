@@ -1597,6 +1597,14 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                     LOGI("热键: Ctrl+P ⇒ PS1 内部 3D 分辨率 %s", next == 2 ? "2x (640x480)" : "1x (320x240)");
                     return 0;
                 }
+                if (wp == 'V') {
+                    const int next = (yeng::GetVbPaletteMode() + 1) % 3;
+                    yeng::SetVbPaletteMode(next);
+                    static const char* kVbNames[3] = { "VB 3D: Red-Black", "VB 3D: Red-Cyan Anaglyph", "VB 3D: Grayscale" };
+                    SetWinOsd(kVbNames[next]);
+                    LOGI("热键: Ctrl+V ⇒ Virtual Boy 配色 %s", kVbNames[next]);
+                    return 0;
+                }
             }
             return 0;
         case WM_SIZE:

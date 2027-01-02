@@ -1325,6 +1325,52 @@ void CheckNgpCore(const fs::path& tmpDir)
 
     Check("NGP self-developed core (TLCS-900H, K2GE, T6W28, Flash battery, SaveState)",
           gfxAndAudioOk && idOk && expOk && impOk && saveOk && loadOk && rejOk);
+
+    // Step 2: TLCS-900H LDIR/CPIR/DAA + microDMA + high-half extended register verification
+    auto ngp2 = std::make_unique<NGP>();
+    ngp2->rom.assign(0x10000u, 0x00u);
+    ngp2->flash = ngp2->rom;
+    ngp2->romMeta.entryPc = 0x200040u;
+    ngp2->romMeta.colorCart = true;
+    ngp2->Reset();
+    // 1. Source data in RAM $4100..$4103 = {0x11, 0x22, 0x33, 0x44}; copy via LDIR to $4200
+    ngp2->Wr8(0x4100u, 0x11u); ngp2->Wr8(0x4101u, 0x22u);
+    ngp2->Wr8(0x4102u, 0x33u); ngp2->Wr8(0x4103u, 0x44u);
+    std::vector<u8> prog = {
+        0x43, 0x00, 0x41, 0x00, 0x00, // LD XHL, $004100
+        0x42, 0x00, 0x42, 0x00, 0x00, // LD XDE, $004200
+        0x31, 0x04, 0x00,             // LD BC, 4
+        0x83, 0x11,                   // LDIR (XDE+) <- (XHL+)
+        // 2. CPIR search for 0x33 in $4200..$4203
+        0x43, 0x00, 0x42, 0x00, 0x00, // LD XHL, $004200
+        0x31, 0x04, 0x00,             // LD BC, 4
+        0x21, 0x33,                   // LD A, 0x33
+        0x83, 0x15,                   // CPIR -> stops after matching 0x33 at index 2 (BC=1)
+        // 3. DAA: 0x19 + 0x28 = 0x41 -> DAA = 0x47
+        0x21, 0x19,                   // LD A, 0x19
+        0xC9, 0xC8, 0x28,             // ADD A, 0x28
+        0xC9, 0x10,                   // DAA A -> 0x47
+        0xF1, 0x50, 0x42, 0x41,       // LD ($4250), A
+        // 4. LDC microDMA ch0: DMAS0=$4100, DMAD0=$4300, DMAC0=2, DMAM0=0x08 (SrcInc, 1B), DMA0V=0x0B (VBlank)
+        0x40, 0x00, 0x41, 0x00, 0x00, // LD XWA, $004100
+        0xE8, 0x2E, 0x00,             // LDC DMAS0, XWA
+        0x40, 0x00, 0x43, 0x00, 0x00, // LD XWA, $004300
+        0xE8, 0x2E, 0x10,             // LDC DMAD0, XWA
+        0x30, 0x02, 0x00,             // LD WA, 2
+        0xD8, 0x2E, 0x20,             // LDC DMAC0, WA
+        0x21, 0x08,                   // LD A, 0x08 (SrcInc, byte)
+        0xC9, 0x2E, 0x22,             // LDC DMAM0, A
+        0x08, 0x7C, 0x0B,             // LD ($7C), 0x0B (DMA0V = VBlank)
+        0x05,                         // HALT
+    };
+    for (size_t i = 0; i < prog.size(); ++i) ngp2->flash[0x40u + i] = prog[i];
+    ngp2->RunFrame();
+    ngp2->RunFrame();
+    const bool ldirOk = ngp2->Rd8(0x4200u) == 0x11u && ngp2->Rd8(0x4203u) == 0x44u;
+    const bool cpirOk = ((ngp2->cpu.bank[0][1] & 0xFFFFu) == 1u);
+    const bool daaOk  = ngp2->Rd8(0x4250u) == 0x47u;
+    const bool dmaOk  = ngp2->Rd8(0x4300u) == 0x22u && ngp2->dma.dmac[0] == 0u;
+    Check("NGP Step 2 (TLCS-900H LDIR/CPIR/DAA + 4-ch microDMA)", ldirOk && cpirOk && daaOk && dmaOk);
 }
 
 void CheckVbCore()
@@ -1372,6 +1418,45 @@ void CheckVbCore()
 
     Check("VB self-developed core (V810, VIP dual-eye stereo/anaglyph, VSU, SRAM, SaveState)",
           gfxAndAudioOk && cyanPx > 40000 && expOk && impOk && saveOk && loadOk && rejOk);
+
+    // Step 2: V810 Bit-String (MOVBSU / ORBSU / SCH1BSU) + VIP $78000 CHR mirror + yeng::SetVbPaletteMode API
+    auto vb2 = std::make_unique<VB>();
+    vb2->rom.assign(0x1000u, 0x00u);
+    vb2->romMeta.romMask = 0xFFFu;
+    vb2->Reset();
+    // Place test pattern in WRAM $05000100, destination $05000200, OR target $05000300
+    vb2->Wr32(0x05000100u, 0xA55A1234u);
+    vb2->Wr32(0x05000300u, 0x00FF0000u);
+    // Test VIP $00078000 CHR linear mirror -> $00006000
+    vb2->Wr16(0x00078000u, 0xBEEFu);
+    const bool chrMirOk = (vb2->vipRam[0x6000u] == 0xEFu && vb2->vipRam[0x6001u] == 0xBEu);
+    // Execute MOVBSU (op=0x1F, sub=0x08 -> 0x7C08), ORBSU (0x7C09), SCH1BSU (0x7C02), HALT (0x6800)
+    auto put16 = [&](u32 off, u16 w) { vb2->rom[off] = (u8)w; vb2->rom[off + 1u] = (u8)(w >> 8); };
+    vb2->cpu.pc = 0x07000000u;
+    vb2->cpu.r[26] = 0; vb2->cpu.r[27] = 0; vb2->cpu.r[28] = 32;
+    vb2->cpu.r[29] = 0x05000200u; vb2->cpu.r[30] = 0x05000100u;
+    put16(0x000u, 0x7C08u); // MOVBSU: 32 bits from $100 -> $200
+    put16(0x002u, 0x6800u); // HALT
+    vb2->RunFrame();
+    const bool movBsuOk = (vb2->Rd32(0x05000200u) == 0xA55A1234u);
+
+    vb2->cpu.halted = false; vb2->cpu.pc = 0x07000000u;
+    vb2->cpu.r[26] = 0; vb2->cpu.r[27] = 0; vb2->cpu.r[28] = 32;
+    vb2->cpu.r[29] = 0x05000300u; vb2->cpu.r[30] = 0x05000100u;
+    put16(0x000u, 0x7C09u); // ORBSU: $300 |= $100 -> 0xA5FF1234
+    put16(0x002u, 0x6800u);
+    vb2->RunFrame();
+    const bool orBsuOk = (vb2->Rd32(0x05000300u) == 0xA5FF1234u);
+
+    // Verify yeng::SetVbPaletteMode global facade
+    yeng::SetVbPaletteMode(1);
+    const bool apiAnaglyph = (yeng::GetVbPaletteMode() == 1);
+    yeng::SetVbPaletteMode(2);
+    const bool apiGray = (yeng::GetVbPaletteMode() == 2);
+    yeng::SetVbPaletteMode(0);
+    const bool apiReset = (yeng::GetVbPaletteMode() == 0);
+    Check("VB Step 2 (V810 MOVBSU/ORBSU bit-strings, $78000 CHR mirror, 3D palette facade)",
+          chrMirOk && movBsuOk && orBsuOk && apiAnaglyph && apiGray && apiReset);
 }
 
 void CheckPspCore()

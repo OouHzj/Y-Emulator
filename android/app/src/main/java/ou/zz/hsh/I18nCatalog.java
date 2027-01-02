@@ -899,6 +899,13 @@ final class I18nCatalog {
         { "PS1 3D 渲染倍率：", "PS1 3D Render Scale: " },
         { "原生 1× (320×240)", "Native 1x (320x240)" },
         { "高清 2× (640×480)", "HD 2x (640x480)" },
+        // Virtual Boy 双目立体配色双语词条
+        { "Virtual Boy 立体配色", "Virtual Boy 3D Palette" },
+        { "Virtual Boy 立体配色：", "Virtual Boy 3D Palette: " },
+        { "经典红黑", "Classic Red-Black" },
+        { "红青 3D", "Red-Cyan 3D" },
+        { "红青 3D 立体", "Red-Cyan 3D Anaglyph" },
+        { "护眼灰度", "Grayscale" },
     };
 
     static String translate(int lang, String cn) {

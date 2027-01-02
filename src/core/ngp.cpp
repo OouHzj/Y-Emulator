@@ -25,8 +25,8 @@ constexpr u8 kFlagZ = 0x40u;
 constexpr u8 kFlagS = 0x80u;
 
 // 确定性存档魔数
-constexpr u32 kNgpStateMagic = 0x3150474Eu; // 'NGP1'
-constexpr u32 kNgpStateVer   = 1u;
+constexpr u32 kNgpStateMagic = 0x3250474Eu; // 'NGP2' (+microDMA)
+constexpr u32 kNgpStateVer   = 2u;
 
 // K2GE 12-bit BGR444 (bits 0..3 = R, 4..7 = G, 8..11 = B) -> RGB565 LUT
 u16 s_ngpColorLut[4096];
@@ -277,6 +277,7 @@ void NGP::Reset()
     commByte = 0;
     psg = T6w28{};
 
+    dma = MicroDma{};
     std::memset(tReg, 0, sizeof(tReg));
     std::memset(tCnt, 0, sizeof(tCnt));
     tPrescale = 0;
@@ -740,6 +741,32 @@ void NGP::HandleBiosSyscall()
     }
 }
 
+bool NGP::TriggerMicroDma(u8 vecCode)
+{
+    bool consumed = false;
+    for (int ch = 0; ch < 4; ++ch) {
+        if ((sfr[0x7C + ch] & 0x1Fu) != vecCode) continue;
+        if (dma.dmac[ch] == 0u) continue;
+        const u8 m = dma.dmam[ch];
+        const u32 width = (m & 3u) == 0u ? 1u : ((m & 3u) == 1u ? 2u : 4u);
+        const u32 mode  = (m >> 2) & 7u;
+        const u32 sa = dma.dmas[ch] & 0xFFFFFFu;
+        const u32 da = dma.dmad[ch] & 0xFFFFFFu;
+        if (mode != 5u) {
+            if (width == 1u) Wr8(da, Rd8(sa));
+            else if (width == 2u) Wr16(da, Rd16(sa));
+            else Wr32(da, Rd32(sa));
+        }
+        if (mode == 0u) dma.dmad[ch] = (dma.dmad[ch] + width) & 0xFFFFFFu;      // DstInc
+        else if (mode == 1u) dma.dmad[ch] = (dma.dmad[ch] - width) & 0xFFFFFFu; // DstDec
+        else if (mode == 2u) dma.dmas[ch] = (dma.dmas[ch] + width) & 0xFFFFFFu; // SrcInc
+        else if (mode == 3u) dma.dmas[ch] = (dma.dmas[ch] - width) & 0xFFFFFFu; // SrcDec
+        dma.dmac[ch]--;
+        if (dma.dmac[ch] > 0u) consumed = true;
+    }
+    return consumed;
+}
+
 void NGP::StepTimers(int cyc)
 {
     const u8 trun = sfr[0x20];
@@ -752,8 +779,12 @@ void NGP::StepTimers(int cyc)
             tCnt[t]++;
             if (tReg[t] != 0u && tCnt[t] >= tReg[t]) {
                 tCnt[t] = 0;
-                if (t == 0) irqPending |= (1u << 2);
-                else if (t == 1) irqPending |= (1u << 3);
+                if (!TriggerMicroDma((u8)(0x10u + t))) {
+                    if (t == 0) irqPending |= (1u << 2);
+                    else if (t == 1) irqPending |= (1u << 3);
+                    else if (t == 2) irqPending |= (1u << 5);
+                    else if (t == 3) irqPending |= (1u << 6);
+                }
             }
         }
     }
@@ -763,14 +794,16 @@ void NGP::CheckInterrupts()
 {
     if (irqPending == 0u) return;
     const int curIff = cpu.Iff();
-    // 优先级与标准 NGPC BIOS RAM 向量槽（$6FD4..$6FFC）对应
+    // 优先级与真机 NGPC BIOS RAM 用户中断向量槽（$6FC8..$6FFC，始于 SWI3=$6FB8）精确对应
     struct IrqDef { u32 mask; int level; u32 ramVec; };
     static const IrqDef kIrqs[] = {
-        { 1u << 0, 4, 0x006FE0u }, // VBlank (INT4)
-        { 1u << 2, 3, 0x006FE4u }, // Timer 0
-        { 1u << 3, 3, 0x006FE8u }, // Timer 1
-        { 1u << 1, 2, 0x006FDCu }, // HBlank
-        { 1u << 4, 2, 0x006FFCu }, // Z80 Com
+        { 1u << 0, 4, 0x006FCCu }, // INT4: VBlank
+        { 1u << 4, 3, 0x006FD0u }, // INT5: Z80 Com
+        { 1u << 2, 3, 0x006FDCu }, // INTT0: Timer 0 / HBlank
+        { 1u << 1, 2, 0x006FDCu }, // HBlank -> INTT0
+        { 1u << 3, 3, 0x006FE0u }, // INTT1: Timer 1
+        { 1u << 5, 2, 0x006FE4u }, // INTT2: Timer 2
+        { 1u << 6, 2, 0x006FE8u }, // INTT3: Timer 3
     };
     for (const auto& q : kIrqs) {
         if (!(irqPending & q.mask)) continue;
@@ -837,16 +870,19 @@ void NGP::SetShortR32(int r3, u32 v)
 
 u8 NGP::GetR8(u8 code) const
 {
+    // TLCS-900H 完整 8 位寄存器编码：
+    //   $00-$3F: Bank 0..3 × Reg 0..3 × Byte 0..3 (lo..hi)
+    //   $D0-$DF: XIX..XSP × Byte 0..3
+    //   $E0-$FF: 当前 Bank XWA..XHL ($E0-$EF) 与 XIX..XSP ($F0-$FF)，每 4 字节步长，低 2 位为 Byte 0..3
     if (code >= 0xE0u) {
-        const int idx = (int)(code & 0x0Fu);
-        if (idx < 8) return GetShortR8(idx);
-        const u32 x = cpu.xreg[(idx - 8) >> 1];
-        return (idx & 1) ? (u8)(x & 0xFFu) : (u8)((x >> 8) & 0xFFu);
+        const int r3  = (int)((code >> 2) & 7u);
+        const int sub = (int)(code & 3u);
+        return (u8)((GetShortR32(r3) >> (sub * 8)) & 0xFFu);
     }
     if (code < 0x40u) {
         const int b = (code >> 4) & 3;
         const int reg = (code >> 2) & 3;
-        const int sub = code & 3; // 0=lo(A), 1=hi(W), 2=q2, 3=q3
+        const int sub = code & 3;
         return (u8)((cpu.bank[b][reg] >> (sub * 8)) & 0xFFu);
     }
     if (code >= 0xD0u && code < 0xE0u) {
@@ -860,11 +896,10 @@ u8 NGP::GetR8(u8 code) const
 void NGP::SetR8(u8 code, u8 v)
 {
     if (code >= 0xE0u) {
-        const int idx = (int)(code & 0x0Fu);
-        if (idx < 8) { SetShortR8(idx, v); return; }
-        u32& x = cpu.xreg[(idx - 8) >> 1];
-        if (idx & 1) x = (x & 0xFFFFFF00u) | (u32)v;
-        else         x = (x & 0xFFFF00FFu) | ((u32)v << 8);
+        const int r3 = (int)((code >> 2) & 7u);
+        const int sh = (int)(code & 3u) * 8;
+        const u32 cur = GetShortR32(r3);
+        SetShortR32(r3, (cur & ~(0xFFu << sh)) | ((u32)v << sh));
         return;
     }
     if (code < 0x40u) {
@@ -885,7 +920,11 @@ void NGP::SetR8(u8 code, u8 v)
 
 u16 NGP::GetR16(u8 code) const
 {
-    if (code >= 0xE0u) return GetShortR16((code >> 1) & 7);
+    // $E0-$FF: 每 4 字节步长（bit1=0 低 16 位 WA..SP，bit1=1 高 16 位 QWA..QSP）
+    if (code >= 0xE0u) {
+        const u32 x = GetShortR32((code >> 2) & 7);
+        return (code & 2u) ? (u16)(x >> 16) : (u16)(x & 0xFFFFu);
+    }
     if (code < 0x40u) {
         const int b = (code >> 4) & 3;
         const int reg = (code >> 2) & 3;
@@ -900,7 +939,14 @@ u16 NGP::GetR16(u8 code) const
 
 void NGP::SetR16(u8 code, u16 v)
 {
-    if (code >= 0xE0u) { SetShortR16((code >> 1) & 7, v); return; }
+    if (code >= 0xE0u) {
+        const int r3 = (code >> 2) & 7;
+        u32 x = GetShortR32(r3);
+        if (code & 2u) x = (x & 0x0000FFFFu) | ((u32)v << 16);
+        else           x = (x & 0xFFFF0000u) | (u32)v;
+        SetShortR32(r3, x);
+        return;
+    }
     if (code < 0x40u) {
         const int b = (code >> 4) & 3;
         const int reg = (code >> 2) & 3;
@@ -1144,6 +1190,48 @@ int NGP::ExecRegOp(int bits, u8 regCode)
         SetR32(regCode, Pop32());
         return 8;
     }
+    if (op2 == 0x0Eu || op2 == 0x0Fu) { // BS1F / BS1B A, r16
+        const u16 v = (u16)GetReg();
+        u8 f = cpu.F() & ~kFlagV;
+        if (v == 0u) {
+            f |= kFlagV;
+        } else if (op2 == 0x0Eu) {
+            u8 pos = 0;
+            while (pos < 16 && !((v >> pos) & 1u)) pos++;
+            SetShortR8(1, pos);
+        } else {
+            u8 pos = 15;
+            while (pos > 0 && !((v >> pos) & 1u)) pos--;
+            SetShortR8(1, pos);
+        }
+        cpu.SetF(f);
+        return 4;
+    }
+    if (op2 == 0x10u && bits == 8) { // DAA r8 (BCD 调整)
+        u8 v = (u8)GetReg();
+        const u8 oldF = cpu.F();
+        const bool n = (oldF & kFlagN) != 0;
+        const bool h = (oldF & kFlagH) != 0;
+        const bool c = (oldF & kFlagC) != 0;
+        u8 corr = 0;
+        bool newC = c;
+        if (!n) {
+            if (h || (v & 0x0Fu) > 9u) corr |= 0x06u;
+            if (c || v > 0x99u) { corr |= 0x60u; newC = true; }
+            v = (u8)(v + corr);
+        } else {
+            if (h) corr |= 0x06u;
+            if (c) corr |= 0x60u;
+            v = (u8)(v - corr);
+        }
+        u8 nf = (u8)((oldF & kFlagN) | (newC ? kFlagC : 0u));
+        if (v & 0x80u) nf |= kFlagS;
+        if (v == 0u)   nf |= kFlagZ;
+        if (ParityEven(v)) nf |= kFlagV;
+        cpu.SetF(nf);
+        SetReg(v);
+        return 4;
+    }
     if (op2 == 0x12u) { // EXTZ
         if (bits == 16) SetReg(GetReg() & 0xFFu);
         else if (bits == 32) SetReg(GetReg() & 0xFFFFu);
@@ -1159,6 +1247,31 @@ int NGP::ExecRegOp(int bits, u8 regCode)
         if (v & 1u) v++;
         SetReg(v);
         return 2;
+    }
+    if (op2 == 0x16u && bits == 16) { // MIRR r16
+        u16 v = (u16)GetReg(), out = 0;
+        for (int i = 0; i < 16; ++i) out = (u16)((out << 1) | ((v >> i) & 1u));
+        SetReg(out);
+        return 4;
+    }
+    if (op2 == 0x2Eu || op2 == 0x2Fu) { // LDC cr, r (0x2E) / LDC r, cr (0x2F) — microDMA 控制寄存器
+        const u8 cr = Fetch8();
+        const int ch = (cr >> 2) & 3;
+        if (op2 == 0x2Eu) {
+            const u32 val = GetReg();
+            if (cr < 0x10u) dma.dmas[ch] = val & 0xFFFFFFu;
+            else if (cr < 0x20u) dma.dmad[ch] = val & 0xFFFFFFu;
+            else if ((cr & 3u) == 0u) dma.dmac[ch] = (u16)val;
+            else if ((cr & 3u) == 2u) dma.dmam[ch] = (u8)val;
+        } else {
+            u32 val = 0;
+            if (cr < 0x10u) val = dma.dmas[ch];
+            else if (cr < 0x20u) val = dma.dmad[ch];
+            else if ((cr & 3u) == 0u) val = dma.dmac[ch];
+            else if ((cr & 3u) == 2u) val = dma.dmam[ch];
+            SetReg(val);
+        }
+        return 6;
     }
     if (op2 == 0x1Cu) { // DJNZ r, d8
         const s8 rel = (s8)Fetch8();
@@ -1209,6 +1322,38 @@ int NGP::ExecRegOp(int bits, u8 regCode)
                 const u32 r = (op2 == 0x0Au) ? (a % (imm & 0xFFFFu)) : (u32)((s32)a % (s16)imm);
                 SetR32((u8)(regCode & ~3u), ((r & 0xFFFFu) << 16) | (q & 0xFFFFu));
             }
+        }
+        return 20;
+    }
+    // 0x40..0x5F: MUL / MULS / DIV / DIVS R, r
+    if (op2 >= 0x40u && op2 <= 0x5Fu) {
+        const int r3 = op2 & 7;
+        const u32 rhs = GetReg();
+        if (op2 < 0x50u) { // MUL (0x40..0x47) / MULS (0x48..0x4F)
+            const bool isSigned = (op2 >= 0x48u);
+            if (bits == 8) {
+                const u8 a = GetShortR8(r3);
+                const u16 res = isSigned ? (u16)((s16)(s8)a * (s16)(s8)rhs) : (u16)((u16)a * (u16)(rhs & 0xFFu));
+                SetShortR16(r3 >> 1, res);
+            } else if (bits == 16) {
+                const u16 a = GetShortR16(r3);
+                const u32 res = isSigned ? (u32)((s32)(s16)a * (s32)(s16)rhs) : ((u32)a * (rhs & 0xFFFFu));
+                SetShortR32(r3, res);
+            }
+            return 14;
+        }
+        // DIV (0x50..0x57) / DIVS (0x58..0x5F)
+        const bool isSigned = (op2 >= 0x58u);
+        if (bits == 8 && (rhs & 0xFFu) != 0u) {
+            const u16 a = GetShortR16(r3 >> 1);
+            const u16 q = isSigned ? (u16)((s16)a / (s8)rhs) : (u16)(a / (rhs & 0xFFu));
+            const u16 r = isSigned ? (u16)((s16)a % (s8)rhs) : (u16)(a % (rhs & 0xFFu));
+            SetShortR16(r3 >> 1, (u16)((r << 8) | (q & 0xFFu)));
+        } else if (bits == 16 && (rhs & 0xFFFFu) != 0u) {
+            const u32 a = GetShortR32(r3);
+            const u32 q = isSigned ? (u32)((s32)a / (s16)rhs) : (a / (rhs & 0xFFFFu));
+            const u32 r = isSigned ? (u32)((s32)a % (s16)rhs) : (a % (rhs & 0xFFFFu));
+            SetShortR32(r3, ((r & 0xFFFFu) << 16) | (q & 0xFFFFu));
         }
         return 20;
     }
@@ -1288,7 +1433,7 @@ int NGP::ExecRegOp(int bits, u8 regCode)
     return 2;
 }
 
-int NGP::ExecSrcMemOp(int bits, u32 ea)
+int NGP::ExecSrcMemOp(int bits, u32 ea, u8 srcPrefix)
 {
     auto RdMem = [&]() -> u32 {
         return (bits == 8) ? (u32)Rd8(ea) : ((bits == 16) ? (u32)Rd16(ea) : Rd32(ea));
@@ -1317,12 +1462,95 @@ int NGP::ExecSrcMemOp(int bits, u32 ea)
         else Push16((u16)RdMem());
         return 6;
     }
+    // 0x10..0x17: TLCS-900H 块传输与块比较 (LDI/LDIR/LDD/LDDR/CPI/CPIR/CPD/CPDR, 8/16-bit)
+    if (op2 >= 0x10u && op2 <= 0x17u && (bits == 8 || bits == 16)) {
+        const u32 step = (bits == 16) ? 2u : 1u;
+        const bool isIxIy = ((srcPrefix & 7u) == 5u);
+        const int srcIdx = isIxIy ? 5 : 3; // XIY or XHL
+        const int dstIdx = isIxIy ? 4 : 2; // XIX or XDE
+        const bool isCmp = (op2 >= 0x14u);
+        const bool isDec = ((op2 & 2u) != 0u);
+        const bool isRep = ((op2 & 1u) != 0u);
+        u32 sa = GetShortR32(srcIdx) & 0xFFFFFFu;
+        u32 da = GetShortR32(dstIdx) & 0xFFFFFFu;
+        u16 bc = GetShortR16(1);
+        int iters = 0;
+        if (!isCmp) {
+            do {
+                if (bits == 8) Wr8(da, Rd8(sa));
+                else Wr16(da, Rd16(sa));
+                sa = (sa + (isDec ? (u32)-(s32)step : step)) & 0xFFFFFFu;
+                da = (da + (isDec ? (u32)-(s32)step : step)) & 0xFFFFFFu;
+                bc = (u16)(bc - 1u);
+                iters++;
+            } while (isRep && bc != 0u && iters < 65536);
+            SetShortR32(srcIdx, sa);
+            SetShortR32(dstIdx, da);
+            SetShortR16(1, bc);
+            u8 f = (u8)(cpu.F() & ~(kFlagH | kFlagV | kFlagN));
+            if (bc != 0u) f |= kFlagV;
+            cpu.SetF(f);
+        } else {
+            const u32 acc = (bits == 8) ? (u32)GetShortR8(1) : (u32)GetShortR16(0);
+            bool eq = false;
+            do {
+                const u32 mv = (bits == 8) ? (u32)Rd8(sa) : (u32)Rd16(sa);
+                const u8 oldC = cpu.F() & kFlagC;
+                (void)AluSub(acc, mv, 0, bits);
+                eq = (cpu.F() & kFlagZ) != 0;
+                sa = (sa + (isDec ? (u32)-(s32)step : step)) & 0xFFFFFFu;
+                bc = (u16)(bc - 1u);
+                u8 f = (u8)((cpu.F() & ~(kFlagC | kFlagV)) | oldC | (bc != 0u ? kFlagV : 0u));
+                cpu.SetF(f);
+                iters++;
+            } while (isRep && bc != 0u && !eq && iters < 65536);
+            SetShortR32(srcIdx, sa);
+            SetShortR16(1, bc);
+        }
+        return 6 + iters * 4;
+    }
+    if (op2 == 0x18u) { // LD (mem), (n16)
+        const u32 src = Fetch16();
+        if (bits == 8) Wr8(ea, Rd8(src));
+        else if (bits == 16) Wr16(ea, Rd16(src));
+        else Wr32(ea, Rd32(src));
+        return 8;
+    }
     if (op2 == 0x19u) { // LD (n16), (mem)
         const u32 dst = Fetch16();
         if (bits == 8) Wr8(dst, (u8)RdMem());
         else if (bits == 16) Wr16(dst, (u16)RdMem());
         else Wr32(dst, RdMem());
         return 8;
+    }
+    // 0x40..0x5F: MUL / MULS / DIV / DIVS R, (mem)
+    if (op2 >= 0x40u && op2 <= 0x5Fu) {
+        const int r3 = op2 & 7;
+        const u32 rhs = RdMem();
+        if (op2 < 0x50u) {
+            const bool isSigned = (op2 >= 0x48u);
+            if (bits == 8) {
+                const u8 a = GetShortR8(r3);
+                SetShortR16(r3 >> 1, isSigned ? (u16)((s16)(s8)a * (s16)(s8)rhs) : (u16)((u16)a * (u16)(rhs & 0xFFu)));
+            } else if (bits == 16) {
+                const u16 a = GetShortR16(r3);
+                SetShortR32(r3, isSigned ? (u32)((s32)(s16)a * (s32)(s16)rhs) : ((u32)a * (rhs & 0xFFFFu)));
+            }
+            return 16;
+        }
+        const bool isSigned = (op2 >= 0x58u);
+        if (bits == 8 && (rhs & 0xFFu) != 0u) {
+            const u16 a = GetShortR16(r3 >> 1);
+            const u16 q = isSigned ? (u16)((s16)a / (s8)rhs) : (u16)(a / (rhs & 0xFFu));
+            const u16 r = isSigned ? (u16)((s16)a % (s8)rhs) : (u16)(a % (rhs & 0xFFu));
+            SetShortR16(r3 >> 1, (u16)((r << 8) | (q & 0xFFu)));
+        } else if (bits == 16 && (rhs & 0xFFFFu) != 0u) {
+            const u32 a = GetShortR32(r3);
+            const u32 q = isSigned ? (u32)((s32)a / (s16)rhs) : (a / (rhs & 0xFFFFu));
+            const u32 r = isSigned ? (u32)((s32)a % (s16)rhs) : (a % (rhs & 0xFFFFu));
+            SetShortR32(r3, ((r & 0xFFFFu) << 16) | (q & 0xFFFFu));
+        }
+        return 22;
     }
     // 0x20..0x27: LD R, (mem)
     if (op2 >= 0x20u && op2 <= 0x27u) { SetSReg(op2 & 7, RdMem()); return 4; }
@@ -1403,17 +1631,29 @@ int NGP::ExecDstMemOp(u32 ea)
     if (op2 >= 0x40u && op2 <= 0x47u) { Wr8(ea, GetShortR8(op2 & 7)); return 4; }  // LD (mem), r8
     if (op2 >= 0x50u && op2 <= 0x57u) { Wr16(ea, GetShortR16(op2 & 7)); return 4; }// LD (mem), r16
     if (op2 >= 0x60u && op2 <= 0x67u) { Wr32(ea, GetShortR32(op2 & 7)); return 6; }// LD (mem), r32
-    // 0x80..0xCF: BIT/RES/SET/CHG/TSET #3, (mem)
-    if (op2 >= 0xA0u && op2 <= 0xCFu) {
+    // 0x80..0xCF: 官方 TLCS-900H 位/进位操作（ANDCF/ORCF/XORCF/LDCF/STCF/TSET/RES/SET/CHG/BIT）
+    if (op2 >= 0x80u && op2 <= 0xCFu) {
         const u32 bit = op2 & 7u;
         u8 v = Rd8(ea);
         const bool isSet = ((v >> bit) & 1u) != 0u;
+        const bool c = (cpu.F() & kFlagC) != 0u;
+        if (op2 < 0xA8u) {
+            if (op2 < 0x88u)      cpu.SetF((u8)((cpu.F() & ~kFlagC) | ((c && isSet) ? kFlagC : 0u))); // ANDCF
+            else if (op2 < 0x90u) cpu.SetF((u8)((cpu.F() & ~kFlagC) | ((c || isSet) ? kFlagC : 0u))); // ORCF
+            else if (op2 < 0x98u) cpu.SetF((u8)((cpu.F() & ~kFlagC) | ((c != isSet) ? kFlagC : 0u))); // XORCF
+            else if (op2 < 0xA0u) cpu.SetF((u8)((cpu.F() & ~kFlagC) | (isSet ? kFlagC : 0u)));        // LDCF
+            else {                                                                                     // STCF
+                if (c) v |= (u8)(1u << bit); else v &= (u8)~(1u << bit);
+                Wr8(ea, v);
+            }
+            return 6;
+        }
         cpu.SetF((u8)((cpu.F() & kFlagC) | kFlagH | (isSet ? 0u : kFlagZ)));
-        if (op2 < 0xA8u) v |= (u8)(1u << bit);        // TSET
-        else if (op2 < 0xB8u) v &= (u8)~(1u << bit);  // RES
-        else if (op2 < 0xC0u) v |= (u8)(1u << bit);   // SET
-        else if (op2 < 0xC8u) v ^= (u8)(1u << bit);   // CHG
-        Wr8(ea, v);
+        if (op2 < 0xB0u)      { v |= (u8)(1u << bit);  Wr8(ea, v); } // 0xA8..0xAF TSET
+        else if (op2 < 0xB8u) { v &= (u8)~(1u << bit); Wr8(ea, v); } // 0xB0..0xB7 RES
+        else if (op2 < 0xC0u) { v |= (u8)(1u << bit);  Wr8(ea, v); } // 0xB8..0xBF SET
+        else if (op2 < 0xC8u) { v ^= (u8)(1u << bit);  Wr8(ea, v); } // 0xC0..0xC7 CHG
+        // 0xC8..0xCF BIT (只读测试不写回)
         return 6;
     }
     if (op2 >= 0xD0u && op2 <= 0xDFu) { // JP cc, mem
@@ -1500,20 +1740,24 @@ int NGP::StepCpu()
         const int bits = (op < 0x90u) ? 8 : ((op < 0xA0u) ? 16 : 32);
         int extra = 0;
         const u32 ea = DecodeMemEA((u8)(op & 0x0Fu), extra);
-        return extra + ExecSrcMemOp(bits, ea);
+        return extra + ExecSrcMemOp(bits, ea, op);
     }
     if ((op >= 0xC0u && op <= 0xC5u) || (op >= 0xD0u && op <= 0xD5u) || (op >= 0xE0u && op <= 0xE5u)) {
         const int bits = (op < 0xD0u) ? 8 : ((op < 0xE0u) ? 16 : 32);
         int extra = 0;
         const u32 ea = DecodeMemEA((u8)(0x10u | (op & 7u)), extra);
-        return extra + ExecSrcMemOp(bits, ea);
+        return extra + ExecSrcMemOp(bits, ea, op);
     }
 
     // 寄存器前缀：C7 (ext r8), C8-CF (r8), D7 (ext r16), D8-DF (r16), E7 (ext r32), E8-EF (r32)
+    // 注意短 8 位编码 0=W(byte1), 1=A(byte0), 2=B(byte1), 3=C(byte0)... -> 映射到 4 字节步长扩展码: ((r3>>1)<<2) | ((r3&1)^1)
     if (op == 0xC7u) return ExecRegOp(8, Fetch8());
-    if (op >= 0xC8u && op <= 0xCFu) return ExecRegOp(8, (u8)(0xE0u | (op & 7u)));
+    if (op >= 0xC8u && op <= 0xCFu) {
+        const u8 r3 = op & 7u;
+        return ExecRegOp(8, (u8)(0xE0u | ((r3 >> 1) << 2) | ((r3 & 1u) ^ 1u)));
+    }
     if (op == 0xD7u) return ExecRegOp(16, Fetch8());
-    if (op >= 0xD8u && op <= 0xDFu) return ExecRegOp(16, (u8)(0xE0u | ((op & 7u) << 1)));
+    if (op >= 0xD8u && op <= 0xDFu) return ExecRegOp(16, (u8)(0xE0u | ((op & 7u) << 2)));
     if (op == 0xE7u) return ExecRegOp(32, Fetch8());
     if (op >= 0xE8u && op <= 0xEFu) return ExecRegOp(32, (u8)(0xE0u | ((op & 7u) << 2)));
 
@@ -1561,9 +1805,9 @@ void NGP::RunFrame()
     for (int line = 0; line < kTotalLines; ++line) {
         scanline = line;
         if (line == kScreenH) {
-            if (vram[0x0000] & 0x80u) irqPending |= (1u << 0); // VBlank IRQ
+            if ((vram[0x0000] & 0x80u) && !TriggerMicroDma(0x0Bu)) irqPending |= (1u << 0); // VBlank IRQ
         } else if (line < kScreenH) {
-            if (vram[0x0000] & 0x40u) irqPending |= (1u << 1); // HBlank IRQ
+            if ((vram[0x0000] & 0x40u) && !TriggerMicroDma(0x0Au)) irqPending |= (1u << 1); // HBlank IRQ
         }
 
         int ran = 0;
@@ -1610,6 +1854,7 @@ bool NGP::SerializeState(std::vector<u8>& buf, bool saving)
         buf.insert(buf.end(), ram, ram + sizeof(ram));
         buf.insert(buf.end(), z80Ram, z80Ram + sizeof(z80Ram));
         buf.insert(buf.end(), vram, vram + sizeof(vram));
+        PutPod(buf, dma);
         buf.insert(buf.end(), tReg, tReg + sizeof(tReg));
         buf.insert(buf.end(), tCnt, tCnt + sizeof(tCnt));
         PutPod(buf, tPrescale);
@@ -1634,7 +1879,7 @@ bool NGP::SerializeState(std::vector<u8>& buf, bool saving)
         off + sizeof(cpu) + sizeof(z80.a) * 8 + sizeof(z80.ix) * 4 + sizeof(z80.i) * 2 +
         sizeof(z80.iff1) * 2 + sizeof(z80.im) + sizeof(z80.halted) + sizeof(z80.cyc) +
         sizeof(z80Enabled) + sizeof(z80Reset) + sizeof(sndEnabled) + sizeof(commByte) +
-        sizeof(psg) + sizeof(sfr) + sizeof(ram) + sizeof(z80Ram) + sizeof(vram) +
+        sizeof(psg) + sizeof(sfr) + sizeof(ram) + sizeof(z80Ram) + sizeof(vram) + sizeof(dma) +
         sizeof(tReg) + sizeof(tCnt) + sizeof(tPrescale) + sizeof(scanline) +
         sizeof(frameCount) + sizeof(irqPending) + sizeof(flashState) + sizeof(flashIdMode) +
         sizeof(padState) + sizeof(fb);
@@ -1653,6 +1898,7 @@ bool NGP::SerializeState(std::vector<u8>& buf, bool saving)
     std::memcpy(ram, buf.data() + off, sizeof(ram)); off += sizeof(ram);
     std::memcpy(z80Ram, buf.data() + off, sizeof(z80Ram)); off += sizeof(z80Ram);
     std::memcpy(vram, buf.data() + off, sizeof(vram)); off += sizeof(vram);
+    GetPod(buf, off, dma);
     std::memcpy(tReg, buf.data() + off, sizeof(tReg)); off += sizeof(tReg);
     std::memcpy(tCnt, buf.data() + off, sizeof(tCnt)); off += sizeof(tCnt);
     GetPod(buf, off, tPrescale);

@@ -178,8 +178,23 @@ u8 VB::Rd8(u32 a)
     switch (seg) {
         case 0: { // VIP
             if (off < 0x40000u) return vipRam[off];
+            if (off >= 0x78000u && off < 0x80000u) { // VIP 2048 字符线性镜像窗口 -> $06000/$0E000/$16000/$1E000
+                const u32 rel  = off - 0x78000u;
+                const u32 bank = rel >> 13;
+                const u32 inB  = rel & 0x1FFFu;
+                return vipRam[0x6000u + bank * 0x8000u + inB];
+            }
             if (off >= 0x5F800u && off < 0x5F880u) {
-                const u16 v = vipReg[(off - 0x5F800u) >> 1];
+                const u32 ri = (off - 0x5F800u) >> 1;
+                u16 v = vipReg[ri];
+                if (ri == 0x10u) { // DPSTTS ($20): 始终反映 SCANRDY + 同步 DPCTRL 显示/锁相状态
+                    const u16 dpctrl = vipReg[0x11];
+                    const u16 fbBit  = (frameCount & 1u) ? 0x0010u : 0x0004u; // L1/L0 交替
+                    v = (u16)(0x0040u | (dpctrl & 0x0702u) | ((dpctrl & 0x0002u) ? fbBit : 0u));
+                } else if (ri == 0x20u) { // XPSTTS ($40): 反映 XPEN 与当前绘图缓冲
+                    const u16 xpctrl = vipReg[0x21];
+                    v = (u16)((xpctrl & 0x0002u) ? (0x0002u | ((frameCount & 1u) ? 0x0004u : 0x0008u)) : 0u);
+                }
                 return (off & 1u) ? (u8)(v >> 8) : (u8)(v & 0xFFu);
             }
             return 0u;
@@ -211,6 +226,13 @@ void VB::Wr8(u32 a, u8 v)
     switch (seg) {
         case 0: { // VIP
             if (off < 0x40000u) { vipRam[off] = v; return; }
+            if (off >= 0x78000u && off < 0x80000u) { // VIP 2048 字符线性镜像窗口 -> $06000/$0E000/$16000/$1E000
+                const u32 rel  = off - 0x78000u;
+                const u32 bank = rel >> 13;
+                const u32 inB  = rel & 0x1FFFu;
+                vipRam[0x6000u + bank * 0x8000u + inB] = v;
+                return;
+            }
             if (off >= 0x5F800u && off < 0x5F880u) {
                 const u32 ri = (off - 0x5F800u) >> 1;
                 if (off & 1u) vipReg[ri] = (u16)((vipReg[ri] & 0x00FFu) | ((u16)v << 8));
@@ -527,10 +549,18 @@ void VB::RenderVip()
     }
 
     // 也支持自制程序直接向 Left/Right 帧缓冲 ($00000..$05FFF / $10000..$15FFF) 写点阵时叠加显示
-    const bool directFbL = (vipReg[0x11] & 0x0002u) != 0u && firstWorld == 32;
+    const bool xpDisabled = (vipReg[0x21] & 0x0002u) == 0u;
+    const bool directFbL  = ((vipReg[0x11] & 0x0002u) != 0u) && (firstWorld == 32 || xpDisabled);
     if (directFbL) {
+        // 检查 FB0 与 FB1 哪一页有非零内容（默认 FB0）
+        u32 fbPageOff = 0u;
+        bool fb0Nz = false;
+        for (u32 i = 0; i < 0x6000u; i += 64u) if (vipRam[i]) { fb0Nz = true; break; }
+        if (!fb0Nz) {
+            for (u32 i = 0x8000u; i < 0xE000u; i += 64u) if (vipRam[i]) { fbPageOff = 0x8000u; break; }
+        }
         for (int x = 0; x < kScreenW; ++x) {
-            const u32 colOff = (u32)x * 64u;
+            const u32 colOff = fbPageOff + (u32)x * 64u;
             for (int y = 0; y < kScreenH; ++y) {
                 const u8 bL = vipRam[colOff + (u32)(y >> 2)];
                 const u8 bR = vipRam[0x10000u + colOff + (u32)(y >> 2)];
@@ -854,6 +884,69 @@ int VB::StepCpu()
         case 0x1C: cpu.sreg[r1] = cpu.r[r2]; cpu.pc = curPc + 2u; return 8;                           // LDSR r2, regID
         case 0x1D: if (r2) cpu.r[r2] = cpu.sreg[r1]; cpu.pc = curPc + 2u; return 8;                   // STSR regID, r2
         case 0x1E: cpu.sreg[5] |= kPswID; cpu.pc = curPc + 2u; return 1;                              // SEI
+        case 0x1F: { // NEC V810 位串指令组 (SCH0/1BSU/D, MOVBSU, OR/AND/XOR/NOT/ORN/ANDN/XORN BSU)
+            const int sub = r1 & 0x1F;
+            u32 srcBit = cpu.r[26] & 31u;
+            u32 dstBit = cpu.r[27] & 31u;
+            u32 len    = cpu.r[28];
+            u32 dstA   = cpu.r[29] & ~3u;
+            u32 srcA   = cpu.r[30] & ~3u;
+            const bool isSearch = (sub <= 3);
+            const int  dir      = (sub == 1 || sub == 3) ? -1 : 1; // BSD=-1, BSU=+1
+            if (isSearch) {
+                const u32 target = (sub >= 2) ? 1u : 0u;
+                bool found = false;
+                while (len > 0u) {
+                    const u32 w = Rd32(srcA);
+                    const u32 b = (w >> srcBit) & 1u;
+                    if (b == target) { found = true; break; }
+                    if (dir > 0) {
+                        if (++srcBit >= 32u) { srcBit = 0u; srcA += 4u; }
+                    } else {
+                        if (srcBit == 0u) { srcBit = 31u; srcA -= 4u; } else srcBit--;
+                    }
+                    len--;
+                }
+                if (found) cpu.sreg[5] &= ~kPswZ; else cpu.sreg[5] |= kPswZ;
+            } else {
+                // 高速路径：MOVBSU 字对齐整块拷贝
+                if (sub == 0x08 && srcBit == 0u && dstBit == 0u) {
+                    while (len >= 32u) {
+                        Wr32(dstA, Rd32(srcA));
+                        srcA += 4u; dstA += 4u; len -= 32u;
+                    }
+                }
+                while (len > 0u) {
+                    const u32 sb = (Rd32(srcA) >> srcBit) & 1u;
+                    u32 dw = Rd32(dstA);
+                    const u32 db = (dw >> dstBit) & 1u;
+                    u32 nb = sb;
+                    switch (sub) {
+                        case 0x08: nb = sb; break;           // MOVBSU
+                        case 0x09: nb = db | sb; break;      // ORBSU
+                        case 0x0A: nb = db & sb; break;      // ANDBSU
+                        case 0x0B: nb = db ^ sb; break;      // XORBSU
+                        case 0x0C: nb = sb ^ 1u; break;      // NOTBSU
+                        case 0x0D: nb = db | (sb ^ 1u); break; // ORNBSU
+                        case 0x0E: nb = db & (sb ^ 1u); break; // ANDNBSU
+                        case 0x0F: nb = db ^ (sb ^ 1u); break; // XORNBSU
+                        default: break;
+                    }
+                    dw = (dw & ~(1u << dstBit)) | (nb << dstBit);
+                    Wr32(dstA, dw);
+                    if (++srcBit >= 32u) { srcBit = 0u; srcA += 4u; }
+                    if (++dstBit >= 32u) { dstBit = 0u; dstA += 4u; }
+                    len--;
+                }
+            }
+            cpu.r[26] = srcBit;
+            cpu.r[27] = dstBit;
+            cpu.r[28] = len;
+            cpu.r[29] = dstA;
+            cpu.r[30] = srcA;
+            cpu.pc = curPc + 2u;
+            return 16;
+        }
 
         // ---- Format IV (32-bit JR / JAL disp26) ----
         case 0x2A: { // JR disp26
@@ -937,14 +1030,22 @@ void VB::CheckInterrupts()
 {
     if (cpu.sreg[5] & (kPswID | kPswEP | kPswNP)) return;
     const int maskLvl = (int)((cpu.sreg[5] >> 16) & 15u);
+    auto TakeIrq = [&](u32 vec, u32 code, u32 newLvl) {
+        cpu.halted = false;
+        cpu.sreg[0] = cpu.pc;
+        cpu.sreg[1] = cpu.sreg[5];
+        cpu.sreg[4] = (cpu.sreg[4] & 0xFFFF0000u) | (code & 0xFFFFu);
+        cpu.sreg[5] = (cpu.sreg[5] & ~0x000F0000u) | ((newLvl & 15u) << 16) | kPswID;
+        cpu.pc = vec;
+    };
     if (vipIrqPending && maskLvl <= 4) {
         vipIrqPending = false;
-        RaiseException(0xFFFFFE40u, 0xFE40u); // VIP IRQ (Level 4)
+        TakeIrq(0xFFFFFE40u, 0xFE40u, 5u); // VIP IRQ (Level 4)
         return;
     }
     if (timIrqPending && maskLvl <= 1) {
         timIrqPending = false;
-        RaiseException(0xFFFFFE10u, 0xFE10u); // Timer IRQ (Level 1)
+        TakeIrq(0xFFFFFE10u, 0xFE10u, 2u); // Timer IRQ (Level 1)
         return;
     }
 }

@@ -309,13 +309,13 @@ void PrintUsage()
         "  ycore-sdl [--core <id>] [--rom] <file(.nds/.gba/.gb/.nes/.sfc/.md/.zip/.7z/...)>\n"
         "            [--hd-scale <1..6>] [--hd-dir <dir>] [--layout vertical|horizontal]\n"
         "            [--retro-hd <1..4>] [--lcd-color] [--integer-scale]\n"
-        "            [--psx-scale <1|2>] [--psx-aa] [--fullscreen] [--no-audio]\n"
+        "            [--psx-scale <1|2>] [--psx-aa] [--vb-palette <0|1|2>] [--fullscreen] [--no-audio]\n"
         "\nHotkeys:\n"
         "  Arrows/W/D: D-Pad   X/Z/S/A: A/B/X/Y   Q/E: L/R   Enter/RShift: Start/Select\n"
         "  Mouse on NDS bottom screen: Touch   F2: Dual layout   F3: Retro HD / NDS HD\n"
         "  F4: LCD color (Shift+F4: Filter)    F5/F7: Save/Load state   1-5: Slot\n"
         "  F8: Integer scale   F10: PS1 2x 3D  Backspace: Rewind   Tab: Fast-forward\n"
-        "  Space: Pause   M: Mute   F6(hold): NDS Mic   F9: NDS Lid\n"
+        "  Space: Pause   M: Mute   F6: NDS Mic (hold) / VB 3D Palette   F9: NDS Lid\n"
         "  F11/Alt+Enter: Fullscreen   F12: Screenshot   Ctrl+R: Reset   Esc: Quit\n");
 }
 
@@ -329,6 +329,7 @@ int main(int argc, char** argv)
     int hdScale = 1;
     int retroHd = 1;
     int psxScale = 1;
+    int vbPalette = 0;
     bool lcdColor = false;
     bool integerScale = false;
     bool psxAa = false;
@@ -348,6 +349,7 @@ int main(int argc, char** argv)
         if (a == "--integer-scale") { integerScale = true; continue; }
         if (a == "--psx-scale" && i + 1 < argc) { psxScale = (std::atoi(argv[++i]) == 2) ? 2 : 1; continue; }
         if (a == "--psx-aa") { psxAa = true; continue; }
+        if (a == "--vb-palette" && i + 1 < argc) { vbPalette = std::clamp(std::atoi(argv[++i]), 0, 2); continue; }
         if (a == "--layout" && i + 1 < argc) { sideBySide = (std::string(argv[++i]) == "horizontal"); continue; }
         if (a == "--fullscreen") { fullscreen = true; continue; }
         if (a == "--no-audio") { noAudio = true; continue; }
@@ -392,6 +394,9 @@ int main(int argc, char** argv)
     }
     if (psxAa) {
         g_gpu.aaOn = true;
+    }
+    if (vbPalette != 0) {
+        yeng::SetVbPaletteMode(vbPalette);
     }
 
     // Enable ring-buffer rewind (~9 seconds at 60 fps, 64 MiB max).
@@ -583,6 +588,11 @@ int main(int argc, char** argv)
                     } else {
                         setToast("Load Failed");
                     }
+                } else if (sym == SDLK_F6 && !isNds) {
+                    const int nextPal = (yeng::GetVbPaletteMode() + 1) % 3;
+                    yeng::SetVbPaletteMode(nextPal);
+                    static const char* kVbLbl[3] = { "VB: Red-Black", "VB: Red-Cyan 3D", "VB: Grayscale" };
+                    setToast(kVbLbl[nextPal]);
                 } else if (sym == SDLK_F9 && isNds) {
                     lidClosed = !lidClosed;
                     yeng::SetNdsLidClosed(lidClosed);

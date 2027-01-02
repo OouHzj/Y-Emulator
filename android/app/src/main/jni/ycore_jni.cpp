@@ -151,6 +151,7 @@ std::atomic<int> g_layout{0};          // 0=上下/并排 1=仅上 2=仅下
 std::atomic<int> g_gbPalette{0};       // R1840: GB 经典四色调色板 0=关 1=绿屏 2=口袋灰 3=琥珀 4=冰蓝
 std::atomic<bool> g_lcdColor{false};   // GBA/GBC 硬件 LCD 液晶校色开关（核内 32K LUT 单源生效）
 std::atomic<int> g_psxScale{1};        // PS1 3D 内部分辨率倍率（1=原生 320x240, 2=高清 640x480）
+std::atomic<int> g_vbPalette{0};       // Virtual Boy 立体配色模式（0=经典红黑, 1=红青 3D, 2=护眼灰度）
 std::atomic<int> g_frameSkipMode{0};   // R1840: 跳帧档位 0=关 1=智能自动 2=跳1帧 3=跳2帧
 std::atomic<int> g_touchX{-1}, g_touchY{-1};
 std::atomic<int> g_touching{0};
@@ -1025,6 +1026,7 @@ Java_ou_zz_hsh_YActivity_nativeStart(JNIEnv* env, jclass, jstring romPath)
             yeng::SetGbaColorCorrection(lcdOn);
             yeng::SetGbColorCorrection(lcdOn);
             yeng::SetPsxGpuScale(g_psxScale.load());
+            yeng::SetVbPaletteMode(g_vbPalette.load());
             if (!m3uDiscs.empty()) yeng::SetDiscPlaylist(m3uDiscs, 0);
             loadedCore = yeng::CoreName();
             screenCnt = yeng::ScreenCount();
@@ -1993,6 +1995,19 @@ Java_ou_zz_hsh_YActivity_nativeSetPsxScale(JNIEnv*, jclass, jint scale)
         yeng::SetPsxGpuScale(sc);
     }
     LOGI("psxScale -> %d", sc);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ou_zz_hsh_YActivity_nativeSetVbPalette(JNIEnv*, jclass, jint mode)
+{
+    int m = (int)mode;
+    if (m < 0 || m > 2) m = 0;
+    g_vbPalette.store(m);
+    {
+        std::lock_guard<std::mutex> lk(g_coreMtx);
+        yeng::SetVbPaletteMode(m);
+    }
+    LOGI("vbPalette -> %d", m);
 }
 
 // R1840: 进阶纯平显示选项（宽高比 / 整数缩放 / GB 四色调色板）与动态智能跳帧

@@ -1295,10 +1295,24 @@ struct NgpCore : IEmulatorCore {
 static NgpCore s_ngp;
 
 // ================= Nintendo Virtual Boy（自研 NEC V810 + VIP 双目立体 + VSU 6 声道）=================
+static int s_vbPalMode = VB::PAL_RED_BLACK;
+void VbSetPaletteMode(int mode)
+{
+    if (mode < 0 || mode > 2) mode = 0;
+    s_vbPalMode = mode;
+    g_vb.palMode = (u8)mode;
+    if (!g_vb.rom.empty()) g_vb.CompositeEyes();
+}
+int VbGetPaletteMode() { return s_vbPalMode; }
+
 struct VbCore : IEmulatorCore {
     const char* CoreName() const override { return "vb"; }
-    bool LoadROM(const std::string& p, std::string& e) override { return g_vb.LoadROM(p, e); }
-    void Reset() override { g_vb.Reset(); }
+    bool LoadROM(const std::string& p, std::string& e) override {
+        const bool ok = g_vb.LoadROM(p, e);
+        if (ok) g_vb.palMode = (u8)s_vbPalMode;
+        return ok;
+    }
+    void Reset() override { g_vb.Reset(); g_vb.palMode = (u8)s_vbPalMode; }
     void RunFrame() override { g_vb.RunFrame(); }
     bool MemAccessible() const override { return true; }
     u8   rd8(u32 a) override { return g_vb.Rd8(a); }

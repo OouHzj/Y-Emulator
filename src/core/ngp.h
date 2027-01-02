@@ -82,13 +82,19 @@ struct NGP {
     std::string romPath;
     std::string cartTitle;
 
-    // ---- 定时器与光栅状态 ----
+    // ---- 定时器、microDMA 与光栅状态 ----
+    struct MicroDma {
+        u32 dmas[4] = {};           // 32-bit 源地址
+        u32 dmad[4] = {};           // 32-bit 目标地址
+        u16 dmac[4] = {};           // 16-bit 剩余传输次数
+        u8  dmam[4] = {};           // 8-bit 模式 (bits0..1=宽度 0:1B/1:2B/2:4B, bits2..4=步进模式)
+    } dma;
     u8   tReg[4]     = {};          // TREG0..TREG3 比较值
     u8   tCnt[4]     = {};          // 8-bit 定时器计数
     u32  tPrescale   = 0;
     int  scanline    = 0;
     u32  frameCount  = 0;
-    u32  irqPending  = 0;           // bit0=VBlank, bit1=HBlank, bit2=T0, bit3=T1, bit4=Z80
+    u32  irqPending  = 0;           // bit0=VBlank, bit1=HBlank, bit2=T0, bit3=T1, bit4=Z80, bit5=T2, bit6=T3
 
     // ---- 输入（active-high: 0Up 1Down 2Left 3Right 4A 5B 6Option）----
     u8   padState    = 0;
@@ -130,6 +136,7 @@ struct NGP {
 private:
     void InitBiosHle();
     void HandleBiosSyscall();
+    bool TriggerMicroDma(u8 vecCode);
     void StepTimers(int cyc);
     void CheckInterrupts();
     int  StepCpu();
@@ -164,7 +171,7 @@ private:
     u32  AluLogic(u32 res, int bits, bool setH);
     u32  AluShift(int op, u32 val, int cnt, int bits);
     int  ExecRegOp(int sizeBits, u8 regCode);
-    int  ExecSrcMemOp(int sizeBits, u32 ea);
+    int  ExecSrcMemOp(int sizeBits, u32 ea, u8 srcPrefix);
     int  ExecDstMemOp(u32 ea);
     u32  DecodeMemEA(u8 prefix, int& extraCyc);
 };

@@ -106,6 +106,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
     private static native void nativeSetNds3DScale(int scale);          // R1901: 1–6× 双屏输出，3D 光栅上限 3×
     private static native void nativeSetLcdColor(boolean on);           // GBA/GBC 硬件 LCD 液晶校色
     private static native void nativeSetPsxScale(int scale);            // PS1 3D 内部分辨率倍率（1=原生 2=高清2×）
+    private static native void nativeSetVbPalette(int mode);            // Virtual Boy 立体配色（0=红黑 1=红青3D 2=灰度）
     private static native void nativeSetDisplayOptions(int aspectMode, boolean integerScale, int gbPalette);  // R1840
     private static native void nativeSetFrameSkip(int mode);   // R1840: 动态智能/固定跳帧
     private static native void nativeSetSmooth120(boolean on); // R1857: 120Hz 原速平滑补帧
@@ -271,6 +272,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
                     prefs.getInt("gpu.gbPal", 0));
             nativeSetLcdColor(prefs.getBoolean("gpu.lcdColor", false));
             nativeSetPsxScale(clampPsxScale(prefs.getInt("gpu.psxScale", 1)));
+            nativeSetVbPalette(clampVbPalette(prefs.getInt("gpu.vbPal", 0)));
             nativeSetFrameSkip(prefs.getInt("emu.frameSkip", 0));
             nativeSetSmooth120(effectiveSmooth120());
             nativeSetNds3DScale(NdsToolsHelper.clampHdScale(prefs.getInt("nds.3dScale", 1)));
@@ -908,6 +910,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
         { "gpu.gbPal", "R1840 GB 经典四色调色板 0=关 1..4=绿/灰/琥珀/冰蓝" },
         { "gpu.lcdColor", "GBA/GBC 硬件液晶校色开关（默认关）" },
         { "gpu.psxScale", "PS1 3D 渲染倍率 1=原生320x240 2=高清640x480（默认 1）" },
+        { "gpu.vbPal", "Virtual Boy 立体配色 0=经典红黑 1=红青3D 2=护眼灰度（默认 0）" },
         { "emu.frameSkip", "R1840 跳帧节能档位 0=关 1=智能自动 2=跳1帧 3=跳2帧" },
         { "emu.smooth120", "R1857 1x原速120帧硬件PPU子帧插值开关（120Hz高刷屏默认开）" },
         { "ui.startupIntro", "R1857 启动开屏动画开关（加速版矢量开屏，默认开）" },
@@ -919,12 +922,17 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
         return scale >= 2 ? 2 : 1;
     }
 
+    private static int clampVbPalette(int mode) {
+        return (mode < 0 || mode > 2) ? 0 : mode;
+    }
+
     private void resetAllSettings() {
         prefs.edit().clear().apply();
         // 立刻能生效的部分；其余（布局坐标、键位）下次启动读回默认
         try {
             nativeSetLcdColor(false);
             nativeSetPsxScale(1);
+            nativeSetVbPalette(0);
         } catch (Throwable ignored) { }
         loadBinds();
         if (pad != null) {
@@ -1553,6 +1561,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
                 @Override public int effectiveFrameSkip() { return perGame().effectiveFrameSkip(); }
                 @Override public boolean lcdColorEnabled() { return prefs.getBoolean("gpu.lcdColor", false); }
                 @Override public int psxScale() { return clampPsxScale(prefs.getInt("gpu.psxScale", 1)); }
+                @Override public int vbPalette() { return clampVbPalette(prefs.getInt("gpu.vbPal", 0)); }
                 @Override public boolean smooth120Enabled() { return effectiveSmooth120(); }
                 @Override public boolean startupIntroEnabled() { return prefs.getBoolean("ui.startupIntro", true); }
                 @Override public int currentSpeedMilli() { return speedMilli; }
@@ -1592,6 +1601,11 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
                     int sc = clampPsxScale(scale);
                     prefs.edit().putInt("gpu.psxScale", sc).apply();
                     try { nativeSetPsxScale(sc); } catch (Throwable ignored) { }
+                }
+                @Override public void onSelectVbPalette(int mode) {
+                    int m = clampVbPalette(mode);
+                    prefs.edit().putInt("gpu.vbPal", m).apply();
+                    try { nativeSetVbPalette(m); } catch (Throwable ignored) { }
                 }
                 @Override public void onSelectSmooth120(boolean on) {
                     prefs.edit().putBoolean("emu.smooth120", on).apply();
@@ -2105,6 +2119,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
                     pg.effectiveGbPalette());
             nativeSetLcdColor(prefs.getBoolean("gpu.lcdColor", false));
             nativeSetPsxScale(clampPsxScale(prefs.getInt("gpu.psxScale", 1)));
+            nativeSetVbPalette(clampVbPalette(prefs.getInt("gpu.vbPal", 0)));
             nativeSetFrameSkip(pg.effectiveFrameSkip());
             nativeSetSmooth120(effectiveSmooth120());
             nativeSetNds3DScale(pg.effectiveNds3dScale());
@@ -2981,6 +2996,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
         try {
             nativeSetLcdColor(prefs.getBoolean("gpu.lcdColor", false));
             nativeSetPsxScale(clampPsxScale(prefs.getInt("gpu.psxScale", 1)));
+            nativeSetVbPalette(clampVbPalette(prefs.getInt("gpu.vbPal", 0)));
         } catch (Throwable ignored) { }
         nativeStart(path);
         if (fpsShow) resetFpsHudAnchor(true);

@@ -123,6 +123,9 @@ bool GetGbColorCorrection();
 // PS1 真 2x (640x480) 内部分辨率 3D 光栅化（1=原生 320x240, 2=高清 640x480）
 void SetPsxGpuScale(int scale);
 int  GetPsxGpuScale();
+// Virtual Boy 双目 3D 配色模式（0=经典红黑, 1=红青 3D 立体, 2=护眼灰度）
+void SetVbPaletteMode(int mode);
+int  GetVbPaletteMode();
 
 // R1842: 跨 16 核游戏内实时内存搜索器与每帧锁定冻结门面
 void MemSearchReset();

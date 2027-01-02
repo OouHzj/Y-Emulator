@@ -31,6 +31,7 @@ final class DisplayOptionsHelper {
         int effectiveFrameSkip();
         boolean lcdColorEnabled();
         int psxScale();
+        int vbPalette();
         boolean smooth120Enabled();
         boolean startupIntroEnabled();
         int currentSpeedMilli();
@@ -42,6 +43,7 @@ final class DisplayOptionsHelper {
         void onSelectFrameSkip(int mode);
         void onSelectLcdColor(boolean on);
         void onSelectPsxScale(int scale);
+        void onSelectVbPalette(int mode);
         void onSelectSmooth120(boolean on);
         void onSelectStartupIntro(boolean on);
         void onSelectFineSpeed(int milli);
@@ -86,6 +88,14 @@ final class DisplayOptionsHelper {
 
     static String psxScaleLabel(int scale) {
         return scale >= 2 ? "高清 2× (640×480)" : "原生 1× (320×240)";
+    }
+
+    static String vbPaletteLabel(int mode) {
+        switch (mode) {
+            case 1: return "红青 3D 立体";
+            case 2: return "护眼灰度";
+            default: return "经典红黑";
+        }
     }
 
     static String fineSpeedLabel(int milli) {
@@ -390,6 +400,16 @@ final class DisplayOptionsHelper {
             }
         });
 
+        // 5b. Virtual Boy 双目立体配色 3 档直选
+        String[] vbOpts = { host.t("经典红黑"), host.t("红青 3D"), host.t("护眼灰度") };
+        final Button[] vbBtns = addChipGroup(root, act, th, dm, "Virtual Boy 立体配色", vbOpts, 3, host.vbPalette(),
+                new ChipCallback() {
+            @Override public void onSelect(int idx) {
+                host.onSelectVbPalette(idx);
+                host.toast(host.t("Virtual Boy 立体配色：") + host.t(vbPaletteLabel(idx)));
+            }
+        });
+
         // 6. 画质滤镜 8 选 1 双列芯片直选
         String[] shaderOpts = new String[8];
         for (int i = 0; i < 8; i++) shaderOpts[i] = host.t(I18nCatalog.shaderLabel(i));
@@ -425,6 +445,7 @@ final class DisplayOptionsHelper {
                                 host.onSelectNds3dScale(1);
                                 host.onSelectFrameSkip(0);
                                 host.onSelectGbPalette(0);
+                                host.onSelectVbPalette(0);
                                 host.onSelectShader(0);
                                 intState[0] = false;
                                 UiStyle.updateSwitchTile(swInt, false, host.t("已开启"), host.t("已关闭"),
@@ -438,6 +459,7 @@ final class DisplayOptionsHelper {
                                 setChipSelection(psxBtns, 0, th, dm);
                                 setChipSelection(skipBtns, 0, th, dm);
                                 setChipSelection(gbBtns, 0, th, dm);
+                                setChipSelection(vbBtns, 0, th, dm);
                                 setChipSelection(shaderBtns, 0, th, dm);
                                 host.toast(host.t("已恢复默认画质"));
                             }

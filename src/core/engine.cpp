@@ -1,6 +1,7 @@
 // engine.cpp —— ★ 第 157 轮：平台无关门面的实现（只依赖 core_api，不碰任何 Win32）
 #include "engine.h"
 #include "psx_gpu.h"
+#include "vb.h"
 #include "rewind.h"
 #include "library.h"
 #include "cheat.h"
@@ -304,6 +305,8 @@ void SetGbColorCorrection(bool on) { GbSetColorCorrection(on); }
 bool GetGbColorCorrection() { return GbGetColorCorrection(); }
 void SetPsxGpuScale(int scale) { PsxSetGpuScale(scale); }
 int  GetPsxGpuScale() { return PsxGetGpuScale(); }
+void SetVbPaletteMode(int mode) { VbSetPaletteMode(mode); }
+int  GetVbPaletteMode() { return VbGetPaletteMode(); }
 uint32_t Keys() { return g_keys1; }
 
 const uint16_t* Screen(int which, int& w, int& h)

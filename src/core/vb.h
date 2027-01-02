@@ -110,6 +110,7 @@ struct VB {
 
     // ---- VIP / VSU / 存档 ----
     void RenderVip();
+    void CompositeEyes();
     void AudioStep(int cpuCycles);
     bool SerializeState(std::vector<u8>& buf, bool saving);
     bool ExportBattery(std::vector<u8>& out) const;
@@ -127,5 +128,8 @@ private:
     void SetLogicFlags(u32 v);
     void ExecFpuExt(u16 hw1, u16 hw2);
     void RenderWorld(int worldIdx, int eye);
-    void CompositeEyes();
 };
+
+// 全局 Virtual Boy 配色模式接口（0=经典红黑, 1=红青 3D 立体, 2=护眼灰度）
+void VbSetPaletteMode(int mode);
+int  VbGetPaletteMode();
