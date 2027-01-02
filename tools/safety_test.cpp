@@ -11,6 +11,9 @@
 #include "core/core_registry.h"
 #include "core/dos.h"
 #include "core/engine.h"
+#include "core/cps1.h"
+#include "core/md.h"
+#include "core/nes.h"
 #include "core/nds.h"
 #include "core/nds_hw3d.h"
 #include "core/psx.h"
@@ -1089,6 +1092,139 @@ void CheckPsx2xNdsHdAndRetroHd()
     Check("retro_hd.h Upscale565 (1x..4x) and Rgb565ToXrgbLut LCD matrix work cleanly", hdOk && lutOk);
 }
 
+void CheckMdNesCps1Upgrades()
+{
+    // 1. Mega Drive VDP realMd: 2-cell vertical scroll, sprite priority + X==0 masking, Shadow/Highlight
+    {
+        auto md = std::make_unique<MD>();
+        md->rom.assign(65536u, 0u);   // >32KB triggers realMd VDP path
+        md->Reset();
+        md->vdpRegs[1] = 0x40;        // Display ON
+        md->vdpRegs[2] = 0x30;        // Plane A @ 0xC000
+        md->vdpRegs[4] = 0x07;        // Plane B @ 0xE000
+        md->vdpRegs[5] = 0x78;        // SAT @ 0xF000
+        md->vdpRegs[11] = 0x04;       // 2-cell vertical column scroll ON
+        md->vdpRegs[12] = 0x89;       // H40 (320px) + Shadow/Highlight ON (bit3)
+        md->vdpRegs[16] = 0x01;       // 64x32 plane
+
+        // CRAM entries: pal0 idx1 = white (0x0EEE), idx2 = red (0x000E), idx3 = green (0x00E0)
+        auto setCram = [&](int ci, u16 bgr9) {
+            md->cram[ci * 2]     = (u8)(bgr9 >> 8);
+            md->cram[ci * 2 + 1] = (u8)(bgr9 & 0xFF);
+        };
+        setCram(1, 0x0EEE); setCram(2, 0x000E); setCram(3, 0x00E0);
+
+        // Tile 1 = solid color 1, Tile 2 = solid color 2, Tile 3 = solid color 3, Tile 4 = solid color 14 (HL op)
+        for (int row = 0; row < 8; ++row) {
+            for (int b = 0; b < 4; ++b) {
+                md->vram[1 * 32 + row * 4 + b] = 0x11;
+                md->vram[2 * 32 + row * 4 + b] = 0x22;
+                md->vram[3 * 32 + row * 4 + b] = 0x33;
+                md->vram[4 * 32 + row * 4 + b] = 0xEE;
+            }
+        }
+        // Plane A nametable @ 0xC000: row 0 = tile 1 (low prio), row 1 = tile 2 (low prio)
+        for (int tx = 0; tx < 40; ++tx) {
+            const u32 a0 = 0xC000u + (u32)tx * 2u;
+            const u32 a1 = 0xC000u + (u32)(64 + tx) * 2u;
+            md->vram[a0] = 0x00; md->vram[a0 + 1] = 0x01;
+            md->vram[a1] = 0x00; md->vram[a1 + 1] = 0x02;
+        }
+        // 2-cell VSRAM: col 0 (x=0..15) vscr=0 (sees tile 1), col 1 (x=16..31) vscr=8 (sees tile 2)
+        md->vsram[0] = 0x00; md->vsram[1] = 0x00;
+        md->vsram[4] = 0x00; md->vsram[5] = 0x08;
+
+        // Sprites @ 0xF000:
+        //   Spr 0: X=64 (raw 192), Y=0 (raw 128), 8x8, tile 2 (red, high prio), link=1
+        //   Spr 1: X=64 (raw 192), Y=0 (raw 128), 8x8, tile 3 (green, high prio), link=2  -> must lose to Spr 0!
+        //   Spr 2: X=0 (raw 0),    Y=0 (raw 128), 8x8, link=3                             -> hardware mask stops Spr 3!
+        //   Spr 3: X=80 (raw 208), Y=0 (raw 128), 8x8, tile 3 (green, high prio), link=0  -> must be masked!
+        //   Wait: put HL operator sprite at X=0..7 BEFORE mask so x=4 is highlighted!
+        auto writeSpr = [&](int idx, int rawY, int link, u16 w2, int rawX) {
+            const u32 o = 0xF000u + (u32)idx * 8u;
+            md->vram[o + 0] = (u8)(rawY >> 8); md->vram[o + 1] = (u8)(rawY & 0xFF);
+            md->vram[o + 2] = 0x00;            md->vram[o + 3] = (u8)(link & 0x7F);
+            md->vram[o + 4] = (u8)(w2 >> 8);   md->vram[o + 5] = (u8)(w2 & 0xFF);
+            md->vram[o + 6] = (u8)(rawX >> 8); md->vram[o + 7] = (u8)(rawX & 0xFF);
+        };
+        writeSpr(0, 128, 1, 0xE004, 128 + 0);   // pal3 idx14 HL operator @ x=0..7
+        writeSpr(1, 128, 2, 0x8002, 128 + 64);  // high-prio red @ x=64..71
+        writeSpr(2, 128, 3, 0x8003, 128 + 64);  // high-prio green @ x=64..71 (must lose to Spr 1)
+        writeSpr(3, 128, 4, 0x8001, 0);         // X==0 hardware sprite mask
+        writeSpr(4, 128, 0, 0x8003, 128 + 80);  // must be masked by Spr 3!
+
+        md->RenderLine(0);
+        const u16 pxCol0Hl   = md->fbMd[4];     // low-prio white shadowed then highlighted -> normal white (0xFFFF)
+        const u16 pxCol0Sh   = md->fbMd[10];    // low-prio white shadowed (< normal)
+        const u16 pxCol1Sh   = md->fbMd[20];    // col 1 scrolled by +8 -> red shadowed (different from col 0!)
+        const u16 pxSprWin   = md->fbMd[66];    // Spr 1 red (0xF800) beats Spr 2 green
+        const u16 pxMasked   = md->fbMd[82];    // Spr 4 masked -> shows shadowed white (same as pxCol0Sh)
+        Check("MD VDP 2-cell VScroll, Shadow/Highlight & Sprite Priority/X==0 mask work accurately",
+              pxCol0Hl > pxCol0Sh && pxCol1Sh != pxCol0Sh && pxSprWin == 0xF800u && pxMasked == pxCol0Sh);
+    }
+
+    // 2. NES 5 new classic mappers (7 AxROM, 9 MMC2 FD/FE latch, 11 Color Dreams, 66 GxROM, 69 Sunsoft FME-7 + IRQ)
+    {
+        auto nes = std::make_unique<NES>();
+        nes->prg.resize(16u * 0x4000u, 0u);     // 256KB PRG (32 x 8KB banks)
+        nes->chr.resize(16u * 0x2000u, 0u);     // 128KB CHR (128 x 1KB banks)
+        nes->prgBanks = 16; nes->chrBanks = 16;
+        for (size_t b = 0; b < 32; ++b) nes->prg[b * 0x2000u] = (u8)(0x40u + b);
+        for (size_t c = 0; c < 128; ++c) nes->chr[c * 0x0400u] = (u8)(0x10u + c);
+
+        // Mapper 7 (AxROM)
+        nes->mapperNo = 7; nes->Reset();
+        nes->MapperWr(0x8000, 0x12); // PRG 32KB bank 2 (8KB bank 8) + 1-screen high (mirror=3)
+        const bool m7Ok = (nes->Rd(0x8000) == 0x48u) && (nes->mirrorMode == 3);
+
+        // Mapper 9 (MMC2) FD/FE hardware latch
+        nes->mapperNo = 9; nes->Reset();
+        nes->MapperWr(0xA000, 3);  // PRG 8KB bank 3
+        nes->MapperWr(0xB000, 2);  // 0FD -> 4KB bank 2 (1KB bank 8)
+        nes->MapperWr(0xC000, 5);  // 0FE -> 4KB bank 5 (1KB bank 20)
+        (void)nes->PpuRd(0x0FD8);  // latch 0 = FD
+        const u8 cFd = nes->PpuRd(0x0000);
+        (void)nes->PpuRd(0x0FE8);  // latch 0 = FE
+        const u8 cFe = nes->PpuRd(0x0000);
+        const bool m9Ok = (nes->Rd(0x8000) == 0x43u) && (cFd == (0x10u + 8u)) && (cFe == (0x10u + 20u));
+
+        // Mapper 66 (GxROM) & Mapper 11 (Color Dreams)
+        nes->mapperNo = 66; nes->Reset();
+        nes->MapperWr(0x8000, 0x21); // PRG 32KB bank 2 (8KB #8), CHR 8KB bank 1 (1KB #8)
+        const bool m66Ok = (nes->Rd(0x8000) == 0x48u) && (nes->PpuRd(0x0000) == (0x10u + 8u));
+        nes->mapperNo = 11; nes->Reset();
+        nes->MapperWr(0x8000, 0x31); // PRG 32KB bank 1 (8KB #4), CHR 8KB bank 3 (1KB #24)
+        const bool m11Ok = (nes->Rd(0x8000) == 0x44u) && (nes->PpuRd(0x0000) == (0x10u + 24u));
+
+        // Mapper 69 (Sunsoft FME-7 / 5B)
+        nes->mapperNo = 69; nes->Reset();
+        nes->MapperWr(0x8000, 8);  nes->MapperWr(0xA000, 5);    // $6000 ROM bank 5 (bit6=0 -> ROM)
+        nes->MapperWr(0x8000, 9);  nes->MapperWr(0xA000, 7);    // $8000 PRG bank 7
+        nes->MapperWr(0x8000, 0);  nes->MapperWr(0xA000, 11);   // CHR slot 0 -> 1KB bank 11
+        nes->MapperWr(0x8000, 12); nes->MapperWr(0xA000, 1);    // Horizontal mirroring (0)
+        const bool m69Ok = (nes->Rd(0x6000) == 0x45u) && (nes->Rd(0x8000) == 0x47u) &&
+                           (nes->PpuRd(0x0000) == (0x10u + 11u)) && (nes->mirrorMode == 0);
+        Check("NES Mappers 7/9/11/66/69 (AxROM, MMC2 FD/FE latch, Color Dreams, GxROM, FME-7) work accurately",
+              m7Ok && m9Ok && m66Ok && m11Ok && m69Ok);
+    }
+
+    // 3. CPS1 BuildPalette LUT parity & OpmStep silent fast-path
+    {
+        auto cps = std::make_unique<CPS1>();
+        cps->Reset();
+        cps->cpsA[CPS1::A_PAL_BASE] = 0;
+        cps->gfxRam[0] = 0xFF; cps->gfxRam[1] = 0xFF;  // max bright white -> 0xFFFF
+        cps->gfxRam[2] = 0x0F; cps->gfxRam[3] = 0x00;  // bright=0x0F, R=15 -> r=15*17*15/45=85 -> (85>>3)<<11 = 0x5000
+        cps->BuildPalette();
+        const bool palOk = (cps->pal565[0] == 0xFFFFu) && (cps->pal565[1] == 0x5000u);
+        cps->OpmStep(59659);
+        const bool silentOk = (!cps->opm.written) && (cps->opmTotal >= 596);
+        cps->opm.Write(0, 0x08);
+        Check("CPS1 BuildPalette LUT matches exact formula & OpmStep silent fast-path preserves sample rate",
+              palOk && silentOk && cps->opm.written);
+    }
+}
+
 void CheckAudioDspEdgeCases()
 {
     yaudio::AudioDsp dsp;
@@ -1280,6 +1416,7 @@ int main()
     CheckPhase1Reliability(tmpDir);
     CheckColorLutAndBankCache();
     CheckPsx2xNdsHdAndRetroHd();
+    CheckMdNesCps1Upgrades();
     CheckAudioDspEdgeCases();
 
     fs::remove_all(tmpDir, ec);

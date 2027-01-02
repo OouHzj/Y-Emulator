@@ -723,8 +723,9 @@ void MD::RunFrame()
     if (stOn && !selftestDone && frame >= 30) { selftestDone = true; MdStateSelfTest(); }
 
     // R1863: 真机 MD ROM (>32KB) 走精确 262 扫描线逐行交织，在 scanline==224 VBlank 入口触发 IRQ6，
-    // 保证 SGDK/商业游戏在 VBlank ISR 读取 HV 计数器($C00008) 精准命中 V=224(0xE0) 而不再丢弃 DMA/淡入淡出队列！
+    //   并支持 VDP R0 bit4 + R10 扫描线计数器驱动的 H-Interrupt (Level 4 IRQ)，解锁光栅水线/分屏/道路特效。
     if (rom.size() > 32768u && !s_irqSrCached && !s_irqSrLateCached) {
+        int hintCtr = (int)vdpRegs[10];
         for (int line = 0; line < 262; line++) {
             scanline = line;
             vdpLine = (u16)line;
@@ -740,6 +741,16 @@ void MD::RunFrame()
             dot = 0;
             m68k_execute(390);
             dot = 340;
+            if (line < 224) {
+                if (--hintCtr < 0) {
+                    hintCtr = (int)vdpRegs[10];
+                    if ((vdpRegs[0] & 0x10) && !Irq6Active()) {
+                        m68k_set_irq(4);
+                    }
+                }
+            } else {
+                hintCtr = (int)vdpRegs[10];
+            }
             m68k_execute(98);
             YmTimerStep(3);                                         // R1891: 每扫描线推进 YM2612 Timer A/B (~63.5us)
             const u64 zc = 244;

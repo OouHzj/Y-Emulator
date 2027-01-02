@@ -408,33 +408,7 @@ struct NesCore : IEmulatorCore {
         g_nes.Reset();
         if (!g_nes.prg.empty() && (g_nes.pc == 0x0000 || g_nes.pc == 0xFFFF)) g_nes.ResetAt(0xC000);
     }
-    void RunFrame() override {
-        if (g_nes.prg.empty()) return;      // R1238: 无 ROM 时跑帧无意义，也避免空转
-        extern bool NesIsLegacyPpu();
-        const bool legacy = NesIsLegacyPpu();
-        u64 f0 = g_nes.frame;
-        // R1245 / R1883: 真机按每条 6502 指令真实消耗的 CPU 周期数推进 APU(1x) 与 PPU(3x)，
-        //   彻底根除原 1条指令=1CPU周期 导致的 3.5 倍 CPU 超频与音乐慢放降调。
-        while ((u64)g_nes.frame == f0) {
-            const u64 c0 = g_nes.cyc;
-            g_nes.Step();
-            if (legacy) {
-                g_nes.ApuClock();
-                for (int k = 0; k < 3; k++) g_nes.PpuClock();
-            } else {
-                u64 dc = g_nes.cyc - c0;
-                if (dc == 0) dc = 1;
-                for (u64 i = 0; i < dc && (u64)g_nes.frame == f0; i++) {
-                    g_nes.ApuClock();
-                    g_nes.PpuClock();
-                    g_nes.PpuClock();
-                    g_nes.PpuClock();
-                }
-            }
-        }
-        // ★ 第 103 轮：金手指补丁层（帧边界应用）
-        if ((s64)g_nes.frame > (s64)f0) g_nes.CheatApply();
-    }
+    void RunFrame() override { g_nes.RunFrame(); }
         // R1245: APU 早就在产样（ApuClock 写 apuOut），只缺这一层导出
     int PopAudio(short* dst, int maxPairs) override { return g_nes.PopOut(maxPairs, dst); }
     int SampleRate() const override {

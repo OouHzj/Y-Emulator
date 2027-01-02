@@ -80,8 +80,16 @@
 
 - **全量回归状态**：`build/hmds.exe` 115/115 源 0 警告、`ctest` 5/5（0.33s）、`save_field_probe.py` 未存候选 `0`、`ci_report.py` **6/6 PASS**（`ycore-safety-test` **124/124**、19/19 全屏哈希逐位一致、`--selfcheck` 14/14 / 688 断言、`nds_hd_check.py` 6/6 且耗时由 `6.20s` 降至 `2.96s`）、`--display-exam` 187/187、`--stats-exam` 45/45、`--keymap-exam` 46/46、`--i18n-exam` 12/12、`--psx-save-test` `2,775,704` B、`--nds-exam` 34/34、`--gba-exam` 20/20、`--nds-3d-exam` 213/213（仅 1 项外部缺失 `samples/nds-3d-cmd.bin` 跳过）、`--android-bridge-exam` 575 PASS（仅既有非公开文档/3x 项 2 项未变）。
 
+- **v1.4.0 正式版已发布**（Tag `v1.4.0`，Commit `8680756`，4 路 CI Run `#53316814525` 全绿，GitHub Pages Run `#53316814502` 已同步部署）：上传 `Y-Emulator-v1.4.0-win64.zip`、`Y-Emulator-v1.4.0-android.apk`（三架构同证书直装升级）、`TEST_REPORT-v1.4.0.md` 与 `SHA256SUMS.txt`。
+- **v1.4.x 非 NDS/GBA 核心专项优化 · 第一批（CPS1 / Mega Drive / NES / PCE）**：
+  - **CPS1**（`opm_wrap.h`、`cps1.cpp`）：未写入 YM2151 / 无活跃 OKI 通道时零误差 O(1) 静音步进、256 项预计算亮度色表消除每帧 9,216 次整数除法、8px 瓦片跨度与全零块早退；`samples/cps1-demo.bin` 300 帧实测由 `4.264 ms`（`234.5 FPS`）降至 **`0.195 ms`（`5,116 FPS`，21.8× 提速）**；
+  - **Mega Drive / Genesis**（`md_vdp.cpp`、`md.cpp`）：8px 瓦片跨度渲染 + 64 色每行 CRAM 预缓存，并在真实商业卡带路径（`>32KB`）补齐 **2-cell 16px 列垂直滚动**（`R11 bit2`）、**真窗口零滚动与四向裁切**（`R17/R18`）、**真机先到先得精灵优先级 + 行上限 20/16 + `X==0` 硬件遮罩**、**Shadow/Highlight 暗化高亮与精灵算子**（`R12 bit3`）及 **H-Interrupt（`R0 bit4` + `R10` → Level 4 IRQ）**；`gba/hmds-mddemo.bin` 600 帧实测由 `0.927 ms`（`1078.3 FPS`）降至 **`0.313 ms`（`3,194 FPS`，2.96× 提速）**；
+  - **NES / FC**（`nes.h`、`nes.cpp`、`core_api.cpp`）：新增 **5 大商业经典 Mapper**——Mapper 7（AxROM）、Mapper 9/10（MMC2/MMC4 含 FD/FE 硬件自动锁存）、Mapper 11（Color Dreams）、Mapper 66（GxROM）与 Mapper 69（Sunsoft FME-7 / 5B 含 16 位周期倒计数 IRQ）；收口同编译单元 `NES::RunFrame()`、真机 2C02 每扫描线精灵图案预取、2A03 脉冲非线性查表与 DMC 空调用门控；`gba/hmds-nesdemo.nes` 保持 `0.948 ms`（`1054.7 FPS`）且 19/19 夹具零漂移；
+  - **PC Engine**（`pce.cpp`）：512 项 VCE RGB565 预查表 + 8px 瓦片跨度零块早退；`gba/hmds-pcedemo.bin` 600 帧由 `0.432 ms`（`2312.8 FPS`）降至 **`0.364 ms`（`2,748 FPS`，+18.8%）**；
+  - **回归验证**：`build/hmds.exe` 0 警告、`save_field_probe.py` 未存候选 `0`、`ycore-safety-test` 扩展至 **PASS 127 / FAIL 0**、`ci_report.py` **6/6 PASS**（19/19 夹具全屏哈希零漂移）。
+
 ### 进行中
-- 推送上述批次至 `origin/main` 并确认 4 路 GitHub Actions CI（Linux 真 SDL2、Linux ASan+UBSan、Windows MinGW-w64、Android 3-ABI NDK）全部通过。
+- 非 NDS/GBA 核心专项优化第二批（PS1 半透明 4 模式/CD-ROM/GTE、SFC 高分与色彩数学、WSC/SMS/GG、CPS2/NeoGeo/N64/Saturn）与全新自研未支持平台立项。
 
 ---
 

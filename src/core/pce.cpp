@@ -832,11 +832,21 @@ u8 PCE::JoypadRead() const
 
 u16 PCE::VceColor(int idx) const
 {
-    int v = vce[(idx & 0x1FF) * 2] | (vce[(idx & 0x1FF) * 2 + 1] << 8);
-    v &= 0x1FF;                                 // 9bit: bit0-2=R, 3-5=G, 6-8=B
-    u32 r = v & 7, g = (v >> 3) & 7, b = (v >> 6) & 7;
-    r = (r << 2) | (r >> 1); g = (g << 3) | (g << 1) | (g >> 1); b = (b << 2) | (b >> 1);
-    return (u16)((r << 11) | (g << 5) | b);
+    static u16 s_vce512[512];
+    static bool s_vceReady = false;
+    if (__builtin_expect(!s_vceReady, 0)) {
+        for (int v = 0; v < 512; v++) {
+            u32 r = (u32)(v & 7), g = (u32)((v >> 3) & 7), b = (u32)((v >> 6) & 7);
+            r = (r << 2) | (r >> 1);
+            g = (g << 3) | (g << 1) | (g >> 1);
+            b = (b << 2) | (b >> 1);
+            s_vce512[v] = (u16)((r << 11) | (g << 5) | b);
+        }
+        s_vceReady = true;
+    }
+    const int o = (idx & 0x1FF) * 2;
+    const int v = (vce[o] | (vce[o + 1] << 8)) & 0x1FF;
+    return s_vce512[v];
 }
 
 void PCE::VdcWrite(int reg, u16 v)
@@ -874,39 +884,37 @@ void PCE::RenderLine(int y)
     u16* row = &fbPce[y * 256];
     u16 back = VceColor(0);                              // 背景色 = VCE[0]
     for (int x = 0; x < 256; x++) row[x] = back;
-    // ---- BG 层（名称表 @ VRAM 0，64 宽；图块 8x8 4bpp；R1825 瓦片跨度缓存，减少 8× 重复查表）----
+    // ---- BG 层（名称表 @ VRAM 0，64 宽；图块 8x8 4bpp；8px 瓦片跨度 + 零块早退）----
     if (bgEnabled) {
         const int sy = (y + bgY) & 0x1FF;
         const u32 rowOff = (u32)(sy >> 3) * 64u;
         const u32 fy4 = (u32)(sy & 7) * 4u;
-        int prevCol = -1;
-        bool validTile = false;
-        u8 b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-        int palBase = 0;
-        for (int x = 0; x < 256; x++) {
+        int x = 0;
+        while (x < 256) {
             const int sx = (x + bgX) & 0x1FF;
             const int col = sx >> 3;
-            if (col != prevCol) {
-                prevCol = col;
-                const u32 ne = (rowOff + (u32)col) * 2u;
-                if (ne + 1u < sizeof(vram)) {
-                    const u16 e = (u16)(vram[ne] | (vram[ne + 1u] << 8));
-                    const int tile = e & 0xFFF;
-                    palBase = ((e >> 12) & 7) * 16;
-                    const u32 ta = (u32)tile * 32u + fy4;
-                    validTile = (ta + 4u <= sizeof(vram));
-                    if (validTile) {
-                        b0 = vram[ta]; b1 = vram[ta + 1u]; b2 = vram[ta + 2u]; b3 = vram[ta + 3u];
+            const int fx = sx & 7;
+            int run = 8 - fx;
+            if (x + run > 256) run = 256 - x;
+            const u32 ne = (rowOff + (u32)col) * 2u;
+            if (ne + 1u < sizeof(vram)) {
+                const u16 e = (u16)(vram[ne] | (vram[ne + 1u] << 8));
+                const int tile = e & 0xFFF;
+                const u32 ta = (u32)tile * 32u + fy4;
+                if (ta + 4u <= sizeof(vram)) {
+                    const u8 b0 = vram[ta], b1 = vram[ta + 1u], b2 = vram[ta + 2u], b3 = vram[ta + 3u];
+                    if ((b0 | b1 | b2 | b3) != 0) {
+                        const int palBase = ((e >> 12) & 7) * 16;
+                        for (int k = 0; k < run; k++) {
+                            const int bit = 7 - (fx + k);
+                            const int idx = ((b0 >> bit) & 1) | (((b1 >> bit) & 1) << 1)
+                                          | (((b2 >> bit) & 1) << 2) | (((b3 >> bit) & 1) << 3);
+                            if (idx) row[x + k] = VceColor(palBase + idx);
+                        }
                     }
-                } else {
-                    validTile = false;
                 }
             }
-            if (!validTile) continue;
-            const int bit = 7 - (sx & 7);
-            const int idx = ((b0 >> bit) & 1) | (((b1 >> bit) & 1) << 1)
-                          | (((b2 >> bit) & 1) << 2) | (((b3 >> bit) & 1) << 3);
-            if (idx) row[x] = VceColor(palBase + idx);
+            x += run;
         }
     }
     // ---- SPR 层（SATB @ vdcReg[0x0F]*2 字节；16x16 4bpp；小号在上）----

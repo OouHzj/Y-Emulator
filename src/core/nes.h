@@ -178,6 +178,7 @@ public:
     void ResetAt(u16 addr);         // nestest：直接从指定地址跑
     void Step();                    // 执行一条指令（含周期）
     void RunCycles(u64 n);
+    void RunFrame();                // 同编译单元主帧循环（消除每帧 ~12 万次跨 TU 调用）
 
     // ---- 总线 ----
     u8   Rd(u16 a);

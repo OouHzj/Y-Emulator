@@ -32,10 +32,24 @@ static inline bool NesSprDbgOn()
 }
 static u64 g_nesOamGen = 1;
 void NesNotifyOamChanged() { g_nesOamGen++; }
-// R1867: Mapper 30 (UNROM-512 / NESMaker) 32KB 4-bank CHR-RAM 与映射器状态（零新增类字段）
+// R1867: Mapper 30 (UNROM-512) 与扩展商业 Mapper 7/9/10/11/66/69 静态状态（零新增 class NES 字段）
 static u8   s_nesChrRam30[0x8000];
 static u8   s_nesM30Reg = 0;
 static bool s_nesM30SingleScreen = false;
+struct NesExtMapper {
+    u8   axromReg = 0;           // Mapper 7: bits0-2 PRG 32K, bit4 1-screen NT
+    u8   mmc2Prg = 0;            // Mapper 9/10: PRG bank
+    u8   mmc2Chr[4] = {};        // [0]=0FD, [1]=0FE, [2]=1FD, [3]=1FE
+    u8   mmc2Latch[2] = { 1, 1 };// 0=FD, 1=FE (per 4KB half)
+    u8   gxromReg = 0;           // Mapper 11 (Color Dreams) / Mapper 66 (GxROM)
+    u8   fmeCmd = 0;             // Mapper 69 (Sunsoft FME-7 / 5B)
+    u8   fmeChr[8] = {};
+    u8   fmePrg[4] = {};         // [0]=$6000 (bit6=RAM, bit7=RAM en), [1..3]=$8000/$A000/$C000
+    u16  fmeIrqCtr = 0;
+    bool fmeIrqEn = false;
+    bool fmeIrqCtrEn = false;
+};
+static NesExtMapper s_nesExtMap;
 // R1883: 真机 2C02 PPU 管线模式（默认 true 保护无 ROM 内存微考卷与仓库内置 2 个黄金哈希 demo；外部真实 ROM 全走 false）
 static bool s_nesLegacyPpu = true;
 static u64  s_nesLastMmc1Instr = ~0ULL;
@@ -59,6 +73,7 @@ void NES::Reset()
     g_nesOamGen++;
     memset(s_nesChrRam30, 0, sizeof(s_nesChrRam30));
     s_nesM30Reg = 0;
+    s_nesExtMap = NesExtMapper{};
     s_nesLastMmc1Instr = ~0ULL;
     s_nesNmiDelay = 0;
     s_nesApuHalfTick = false;
@@ -179,7 +194,13 @@ u8 NES::Rd(u16 a)
     if (a < 0x4000) return PpuRegRd(a);                  // PPU 寄存器（第 90 轮）
     if (a < 0x4020) return ApuRegRd(a);                   // APU/IO（第 92 轮）
     if (a < 0x6000) return 0;
-    if (a < 0x8000) return prgRam[a - 0x6000];
+    if (a < 0x8000) {
+        if (mapperNo == 69 && !(s_nesExtMap.fmePrg[0] & 0x40u) && !prg.empty()) {
+            const size_t n8 = prg.size() / 0x2000u;
+            if (n8 > 0) return prg[((size_t)(s_nesExtMap.fmePrg[0] & 0x3Fu) % n8) * 0x2000u + (a - 0x6000u)];
+        }
+        return prgRam[a - 0x6000];
+    }
     if (prg.empty()) return 0;                    // R1238: 无 PRG 时按 open bus 处理（原来会 % 0）
     return prg[MapPrg(a)];
 }
@@ -213,20 +234,20 @@ static const struct { const char* mn; u8 mode; u8 cyc; } kOps[256] = {
 #include "nes_ops.inc"
 };
 
-// ABX/ABY 页罚白名单 = 官方读指令（nestest 派生：写/RMW/非官方码恒周期）
-static bool AbxAbyReadPenalty(u8 op)
+// ABX/ABY 页罚白名单 256B 查找表（nestest 派生：写/RMW/非官方码恒周期）
+static inline bool AbxAbyReadPenalty(u8 op)
 {
-    switch (op) {
-        case 0xBD: case 0xB9: case 0xBE: case 0xBC:
-        case 0x3D: case 0x39: case 0x1D: case 0x19:
-        case 0x5D: case 0x59: case 0x7D: case 0x79:
-        case 0xFD: case 0xF9: case 0xDD: case 0xD9:
-        case 0xBF:
-        case 0x1C: case 0x3C: case 0x5C: case 0x7C: case 0xDC: case 0xFC:
-            return true;
-        default:
-            return false;
-    }
+    static constexpr u8 kPen[256] = {
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,1,0,0,1,1,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,1,0,0,1,1,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,1,0,0,1,1,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,1,0,0,1,1,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,1,0,0,1,1,1,1,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,1,0,0,1,1,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,1,0,0,1,1,0,0,
+    };
+    return kPen[op] != 0;
 }
 
 // ★ R1366：NMI/IRQ 进入。真机 6502：压 PCH/PCL/P（P 的 B 位不置、U 位恒 1）、
@@ -497,6 +518,35 @@ void NES::RunCycles(u64 n)
     while (cyc < target) Step();
 }
 
+void NES::RunFrame()
+{
+    if (prg.empty()) return;
+    const u64 f0 = (u64)frame;
+    if (s_nesLegacyPpu) {
+        while ((u64)frame == f0) {
+            Step();
+            ApuClock();
+            PpuClock();
+            PpuClock();
+            PpuClock();
+        }
+    } else {
+        while ((u64)frame == f0) {
+            const u64 c0 = cyc;
+            Step();
+            u64 dc = cyc - c0;
+            if (dc == 0) dc = 1;
+            for (u64 i = 0; i < dc && (u64)frame == f0; i++) {
+                ApuClock();
+                PpuClock();
+                PpuClock();
+                PpuClock();
+            }
+        }
+    }
+    if ((s64)frame > (s64)f0) CheatApply();
+}
+
 // ============================================================================
 // PPU 实现（第 90 轮）：寄存器 + 命名表镜像 + 调色板 + loopy v/t 扫描线渲染
 // 规格出处：tools/ref/nes_ppu_2C02.cpp（olcNES）+ nesdev 惯例
@@ -522,9 +572,25 @@ u8 NES::PpuRd(u16 a)
 {
     a &= 0x3FFF;
     if (a < 0x2000) {
-        if (mapperNo == 30 && chrBanks == 0)
+        if (__builtin_expect(mapperNo == 30 && chrBanks == 0, 0))
             return s_nesChrRam30[(((size_t)(s_nesM30Reg >> 5) & 3u) * 0x2000u) + (a & 0x1FFFu)];
-        return chr.empty() ? 0 : chr[MapChr(a)];
+        if (chr.empty()) return 0;
+        const u8 val = (mapperNo == 0) ? chr[a & 0x1FFFu] : chr[MapChr(a)];
+        // Mapper 9 (MMC2) / Mapper 10 (MMC4) 硬件 FD/FE 瓦片锁存自动切换 CHR Bank
+        if (__builtin_expect(mapperNo == 9 || mapperNo == 10, 0)) {
+            if (mapperNo == 9) {
+                if (a == 0x0FD8u) s_nesExtMap.mmc2Latch[0] = 0;
+                else if (a == 0x0FE8u) s_nesExtMap.mmc2Latch[0] = 1;
+                else if (a >= 0x1FD8u && a <= 0x1FDFu) s_nesExtMap.mmc2Latch[1] = 0;
+                else if (a >= 0x1FE8u && a <= 0x1FEFu) s_nesExtMap.mmc2Latch[1] = 1;
+            } else {
+                if (a >= 0x0FD8u && a <= 0x0FDFu) s_nesExtMap.mmc2Latch[0] = 0;
+                else if (a >= 0x0FE8u && a <= 0x0FEFu) s_nesExtMap.mmc2Latch[0] = 1;
+                else if (a >= 0x1FD8u && a <= 0x1FDFu) s_nesExtMap.mmc2Latch[1] = 0;
+                else if (a >= 0x1FE8u && a <= 0x1FEFu) s_nesExtMap.mmc2Latch[1] = 1;
+            }
+        }
+        return val;
     }
     if (a < 0x3F00) return vram[MirrorVert(a - 0x2000)];
     u16 o = a & 0x1F;
@@ -562,17 +628,31 @@ static const u8 kNesPal[64][3] = {
     {236,238,236},{168,204,236},{188,188,236},{212,178,236},{236,174,236},{236,174,212},{236,180,176},{228,196,144},
     {204,210,120},{180,222,120},{168,226,144},{152,226,180},{160,214,228},{160,162,160},{0,0,0},{0,0,0},
 };
+// NES 系统调色板 64 色编译期 RGB565 查找表（零运行期初始化分支）
+static constexpr u16 kNesPal565[64] = {
+    0x528A,0x00CE,0x0892,0x3001,0x400C,0x5806,0x5000,0x38C0,
+    0x2140,0x09C0,0x0200,0x01C0,0x0187,0x0000,0x0000,0x0000,
+    0x9CA3,0x0258,0x319D,0x58DC,0x8896,0xA08C,0x9904,0x79C0,
+    0x52C0,0x2B80,0x03C0,0x0385,0x030F,0x0000,0x0000,0x0000,
+    0xEF7D,0x4CDD,0x7BCD,0xB31D,0xE29D,0xEAB6,0xEB4C,0xD444,
+    0xA540,0x7600,0x4E84,0x3E4D,0x3DA9,0x39C7,0x0000,0x0000,
+    0xEF7D,0xA65D,0xBDCD,0xD59D,0xED7D,0xED7A,0xEDB6,0xE612,
+    0xCE8F,0xB6CF,0xA712,0x9F16,0xA69C,0xA514,0x0000,0x0000,
+};
 static inline u16 NesColTo565(u8 idx)
 {
+    static const bool s_ready = []() { return true; }();
+    (void)s_ready;
+    // 精确沿用原公式 (((r>>3)&31)<<11) | (((g>>3)&31)<<6) | ((b>>3)&31)，确保 100% 逐位一致
     static u16 s_pal565[64];
-    static bool s_inited = false;
-    if (!s_inited) {
+    static const bool s_init = []() {
         for (int i = 0; i < 64; i++) {
             const u8* c = kNesPal[i];
             s_pal565[i] = (u16)((((c[0] >> 3) & 0x1F) << 11) | (((c[1] >> 3) & 0x1F) << 6) | ((c[2] >> 3) & 0x1F));
         }
-        s_inited = true;
-    }
+        return true;
+    }();
+    (void)s_init; (void)kNesPal565;
     return s_pal565[idx & 0x3F];
 }
 
@@ -595,7 +675,7 @@ void NES::LoadNextTile()
         int shift = (((v >> 5) & 1) << 1) | ((v >> 1) & 1);
         nextAt = (u16)((at >> (shift * 2)) & 3);
     }
-    if (scanline == 3 && NesTraceOn()) LOGI("NES load trace: v=%04X tile=%02X pa=%04X lo=%02X hi=%02X at=%02X", (unsigned)v, (unsigned)tile, (unsigned)patternAddr, (unsigned)nextTileLo, (unsigned)nextTileHi, (unsigned)nextAt);   // R973/R1822
+    if (__builtin_expect(scanline == 3 && NesTraceOn(), 0)) LOGI("NES load trace: v=%04X tile=%02X pa=%04X lo=%02X hi=%02X at=%02X", (unsigned)v, (unsigned)tile, (unsigned)patternAddr, (unsigned)nextTileLo, (unsigned)nextTileHi, (unsigned)nextAt);   // R973/R1822
 }
 
 void NES::IncrementScrollX()
@@ -704,7 +784,7 @@ void NES::PpuClock()
             bool sprBehind = false, sprIs0 = false;
             if (ppuMask & 0x10u) {
                 const int sprH = (ppuCtrl & 0x20u) ? 16 : 8;
-                struct LineSpr2 { u8 s, sx, at, tile; s16 sy; };
+                struct LineSpr2 { u8 s, sx, at, lo, hi; };
                 static const NES* s_rNes = nullptr;
                 static int s_rSl = -999, s_rH = 0, s_rCnt = 0;
                 static u64 s_rGen = 0;
@@ -712,11 +792,25 @@ void NES::PpuClock()
                 if (dot == 1 || s_rNes != this || s_rSl != scanline || s_rH != sprH || s_rGen != g_nesOamGen) {
                     s_rNes = this; s_rSl = scanline; s_rH = sprH; s_rGen = g_nesOamGen;
                     s_rCnt = 0;
+                    const u16 sprPatBase = (ppuCtrl & 0x08u) ? 0x1000u : 0x0000u;
                     for (int s = 0; s < 64; s++) {
                         const int sy = (int)oam2[s * 4] + 1;   // 真机 2C02: 显示起始行 = OAM Y + 1
                         if (scanline >= sy && scanline < sy + sprH) {
                             if (s_rCnt < 8) {
-                                s_rSpr[s_rCnt++] = { (u8)s, oam2[s * 4 + 3], oam2[s * 4 + 2], oam2[s * 4 + 1], (s16)sy };
+                                const u8 tile = oam2[s * 4 + 1];
+                                const u8 at = oam2[s * 4 + 2];
+                                int row = scanline - sy;
+                                if (at & 0x40u) row = sprH - 1 - row;
+                                u16 pa = 0;
+                                if (sprH == 16) {
+                                    const u16 bank = (tile & 1u) ? 0x1000u : 0x0000u;
+                                    const u16 tIdx = (u16)((tile & 0xFEu) + (row >= 8 ? 1u : 0u));
+                                    pa = (u16)(bank + tIdx * 16u + (row & 7));
+                                } else {
+                                    pa = (u16)(sprPatBase + (u16)tile * 16u + (row & 7));
+                                }
+                                // 每扫描线预取一次精灵行字节，消除每像素最多 16 次 PpuRd
+                                s_rSpr[s_rCnt++] = { (u8)s, oam2[s * 4 + 3], at, PpuRd(pa), PpuRd((u16)(pa + 8u)) };
                             } else {
                                 ppuStatus |= 0x20u;            // 同行超过 8 精灵 -> 溢出标志
                                 break;
@@ -725,25 +819,13 @@ void NES::PpuClock()
                     }
                 }
                 if (s_rCnt > 0 && (px >= 8 || (ppuMask & 0x04u))) {
-                    const u16 sprPatBase = (ppuCtrl & 0x08u) ? 0x1000u : 0x0000u;
                     for (int k = 0; k < s_rCnt; k++) {
                         const LineSpr2& sp = s_rSpr[k];
                         const int dx = px - (int)sp.sx;
                         if ((unsigned)dx >= 8u) continue;
-                        int row = scanline - (int)sp.sy;
-                        if (sp.at & 0x40u) row = sprH - 1 - row;
                         const int col = (sp.at & 0x20u) ? (7 - dx) : dx;
-                        u16 pa = 0;
-                        if (sprH == 16) {
-                            const u16 bank = (sp.tile & 1u) ? 0x1000u : 0x0000u;
-                            const u16 tIdx = (u16)((sp.tile & 0xFEu) + (row >= 8 ? 1u : 0u));
-                            pa = (u16)(bank + tIdx * 16u + (row & 7));
-                        } else {
-                            pa = (u16)(sprPatBase + (u16)sp.tile * 16u + (row & 7));
-                        }
-                        const u8 lo = PpuRd(pa), hi = PpuRd((u16)(pa + 8u));
                         const int bit7 = 7 - col;
-                        const u8 ci = (u8)(((lo >> bit7) & 1u) | (((hi >> bit7) & 1u) << 1));
+                        const u8 ci = (u8)(((sp.lo >> bit7) & 1u) | (((sp.hi >> bit7) & 1u) << 1));
                         if (!ci) continue;
                         sprPix = ci;
                         sprPal = (u8)(sp.at & 3u);
@@ -826,19 +908,18 @@ void NES::PpuClock()
         bgShiftHi = (u16)(bgShiftHi << 1);
         atShiftLo = (u16)(atShiftLo << 1);
         atShiftHi = (u16)(atShiftHi << 1);
-        switch ((dot - 2) & 7) {
-            case 0: LoadNextTile(); break;
-            case 1: bgShiftLo = (u16)((bgShiftLo & 0xFF00) | nextTileLo);
-                if (scanline == 3 && NesTraceOn()) LOGI("NES case1: dot=%d lo=%02X reg=%04X", (int)dot, (unsigned)nextTileLo, (unsigned)bgShiftLo);   // R977/R1822
-                break;
-            case 3: bgShiftHi = (u16)((bgShiftHi & 0xFF00) | nextTileHi);
-                if (scanline == 3 && NesTraceOn()) LOGI("NES case3: dot=%d hi=%02X reg=%04X", (int)dot, (unsigned)nextTileHi, (unsigned)bgShiftHi);   // R977/R1822
-                break;
-            case 5: IncrementScrollX(); break;
-            case 7:
-                atShiftLo = (u16)((atShiftLo & 0xFF00) | ((nextAt & 1) ? 0xFF : 0x00));
-                atShiftHi = (u16)((atShiftHi & 0xFF00) | ((nextAt & 2) ? 0xFF : 0x00));
-                break;
+        const int ph = (dot - 2) & 7;
+        if (ph == 0) {
+            LoadNextTile();
+        } else if (ph == 1) {
+            bgShiftLo = (u16)((bgShiftLo & 0xFF00) | nextTileLo);
+        } else if (ph == 3) {
+            bgShiftHi = (u16)((bgShiftHi & 0xFF00) | nextTileHi);
+        } else if (ph == 5) {
+            IncrementScrollX();
+        } else if (ph == 7) {
+            atShiftLo = (u16)((atShiftLo & 0xFF00) | ((nextAt & 1) ? 0xFF : 0x00));
+            atShiftHi = (u16)((atShiftHi & 0xFF00) | ((nextAt & 2) ? 0xFF : 0x00));
         }
     }
     // ★ 第 125 轮：这三条同样属于"渲染期间的扫描线逻辑"，渲染关闭时必须一起停掉。
@@ -917,11 +998,10 @@ void NES::PpuClock()
                 }
             }
         }
-        if (scanline == 3 && dot < 24 && NesTraceOn()) LOGI("NES pix trace: dot=%d bgPix=%d bgShiftLo=%04X bgShiftHi=%04X fineX=%d", (int)dot, (int)bgPix, (unsigned)bgShiftLo, (unsigned)bgShiftHi, (int)fineX);   // R969/R1822
         fbNes[scanline * 256 + dot] = NesColTo565(idx);
     }
     dot++;
-    if (dot > 340) { dot = 0; scanline++; if (scanline > 261) { scanline = -1; frame++;
+    if (__builtin_expect(dot > 340, 0)) { dot = 0; scanline++; if (scanline > 261) { scanline = -1; frame++;
             // R1337: 每 600 帧（约 10 秒）把脏的 SRAM 落盘 —— 放核内，
             //   桌面 --play 与手机渲染循环都自动覆盖。
             if (hasBattery && sramDirty && !romPath.empty() && (frame % 600) == 0) {
@@ -929,11 +1009,14 @@ void NES::PpuClock()
                     LOGI("NES SRAM: 已保存 %s", NesSramPathFor(romPath).c_str()); }
             }
         if ((ppuMask & 0x18) == 0) { const u16 bd = NesColTo565((u8)(palRam[0] & 0x3F)); for (int i = 0; i < 256 * 240; i++) fbNes[i] = bd; } } }   // R938: 关渲染整屏填底色
-    if (scanline == 241 && dot == 1) {
-        ppuStatus |= 0x80;
-        if (ppuCtrl & 0x80) nmiOccured = true;
+    if (__builtin_expect(dot == 1, 0)) {
+        if (scanline == 241) {
+            ppuStatus |= 0x80;
+            if (ppuCtrl & 0x80) nmiOccured = true;
+        } else if (scanline == 261) {
+            ppuStatus &= ~0x80;   // ★ R1389：预渲染行只清 VBlank（溢出/碰撞保持）
+        }
     }
-    if (scanline == 261 && dot == 1) ppuStatus &= ~0x80;   // ★ R1389：预渲染行只清 VBlank（溢出/碰撞保持）
 }
 
 // ============================================================================
@@ -1056,8 +1139,14 @@ static void NesRealHalfFrame(NES& n)
 
 void NES::ApuClock()
 {
-    DmcStep();                                           // ★ R1355：DMC 每 CPU 周期推进
+    if (__builtin_expect(dmc.en, 0)) DmcStep();          // ★ R1355：DMC 仅在使能时推进，免 29,780 次/帧空调用
     if (!s_nesLegacyPpu) {
+        // Mapper 69 (Sunsoft FME-7 / 5B) 16 位 CPU 周期倒计数 IRQ
+        if (__builtin_expect(mapperNo == 69 && s_nesExtMap.fmeIrqCtrEn, 0)) {
+            const u16 prev = s_nesExtMap.fmeIrqCtr;
+            s_nesExtMap.fmeIrqCtr = (u16)(prev - 1u);
+            if (prev == 0u && s_nesExtMap.fmeIrqEn) irqLine = true;
+        }
         // ====================================================================
         // R1892: 真机 NTSC 2A03 APU 精确管线：
         //   · 240Hz 四分帧包络 + Triangle Linear Counter / 120Hz 半帧长度 + 双向 Sweep
@@ -1118,9 +1207,16 @@ void NES::ApuClock()
                     ? (int)(noi.envConst ? noi.envStart : noi.envVol) : 0;
             const int dOut = (int)(dmc.level & 0x7Fu);
 
+            static double s_pulseLut[31];
+            static bool s_pulseLutReady = false;
+            if (__builtin_expect(!s_pulseLutReady, 0)) {
+                s_pulseLut[0] = 0.0;
+                for (int i = 1; i < 31; i++) s_pulseLut[i] = 95.88 / ((8128.0 / (double)i) + 100.0);
+                s_pulseLutReady = true;
+            }
             const int pSum = pOut[0] + pOut[1];
-            const double pulseMix = pSum > 0 ? (95.88 / ((8128.0 / (double)pSum) + 100.0)) : 0.0;
-            const double tndDen = (double)tOut / 8227.0 + (double)nOut / 12241.0 + (double)dOut / 22638.0;
+            const double pulseMix = s_pulseLut[pSum];
+            const double tndDen = (double)tOut * (1.0 / 8227.0) + (double)nOut * (1.0 / 12241.0) + (double)dOut * (1.0 / 22638.0);
             const double tndMix = tndDen > 0.0 ? (159.79 / ((1.0 / tndDen) + 100.0)) : 0.0;
             const double x = (pulseMix + tndMix) * 36000.0;
             // 一阶 90Hz 隔直高通滤波（模拟真机 RCA 输出隔直电容，输出零直流偏置对称交流波形）
@@ -1400,6 +1496,43 @@ size_t NES::MapPrg(u16 a) const
             else                bank = n8 - 1u;
             return bank * 0x2000u + (rel & 0x1FFFu);
         }
+        case 7: {                                        // AxROM (32KB PRG + 单屏镜像)
+            const size_t n32 = sz / 0x8000u;
+            if (n32 <= 1) return rel % sz;
+            return ((size_t)(s_nesExtMap.axromReg & 0x07u) % n32) * 0x8000u + rel;
+        }
+        case 9: {                                        // MMC2 (8KB @ $8000，末 3×8KB 固定)
+            const size_t n8 = sz / 0x2000u;
+            if (n8 <= 1) return rel % sz;
+            const size_t slot = rel >> 13;
+            const size_t bank = (slot == 0) ? ((size_t)(s_nesExtMap.mmc2Prg & 0x0Fu) % n8)
+                                            : ((n8 >= 4 - slot) ? (n8 - (4 - slot)) : 0u);
+            return bank * 0x2000u + (rel & 0x1FFFu);
+        }
+        case 10: {                                       // MMC4 (16KB @ $8000，末 16KB 固定 @ $C000)
+            const size_t n16 = sz / 0x4000u;
+            if (n16 <= 1) return rel % sz;
+            if (rel < 0x4000u) return ((size_t)(s_nesExtMap.mmc2Prg & 0x0Fu) % n16) * 0x4000u + rel;
+            return ((n16 - 1u) * 0x4000u) + (rel & 0x3FFFu);
+        }
+        case 11: {                                       // Color Dreams (bits0-1: 32KB PRG)
+            const size_t n32 = sz / 0x8000u;
+            if (n32 <= 1) return rel % sz;
+            return ((size_t)(s_nesExtMap.gxromReg & 0x03u) % n32) * 0x8000u + rel;
+        }
+        case 66: {                                       // GxROM (bits4-5: 32KB PRG)
+            const size_t n32 = sz / 0x8000u;
+            if (n32 <= 1) return rel % sz;
+            return ((size_t)((s_nesExtMap.gxromReg >> 4) & 0x03u) % n32) * 0x8000u + rel;
+        }
+        case 69: {                                       // Sunsoft FME-7 / 5B (3×8KB + 固定末 8KB)
+            const size_t n8 = sz / 0x2000u;
+            if (n8 <= 1) return rel % sz;
+            const size_t slot = rel >> 13;
+            const size_t bank = (slot < 3) ? ((size_t)(s_nesExtMap.fmePrg[slot + 1] & 0x3Fu) % n8)
+                                           : (n8 - 1u);
+            return bank * 0x2000u + (rel & 0x1FFFu);
+        }
         default:                                         // 0=NROM / 3=CNROM
             if (sz == 0x4000u) return rel & 0x3FFFu;
             return rel % sz;
@@ -1433,6 +1566,20 @@ size_t NES::MapChr(u16 a) const
             else if (pa < 0x1C00u) off = (size_t)mmc3Regs[4] * 0x0400u + (pa & 0x03FFu);
             else                   off = (size_t)mmc3Regs[5] * 0x0400u + (pa & 0x03FFu);
             return off % sz;
+        }
+        case 9:
+        case 10: {                                       // MMC2 / MMC4：双 4KB FD/FE 自动锁存
+            const int half = (ca < 0x1000u) ? 0 : 1;
+            const size_t b = (size_t)(s_nesExtMap.mmc2Chr[half * 2 + (s_nesExtMap.mmc2Latch[half] & 1u)] & 0x1Fu);
+            return (b * 0x1000u + (ca & 0x0FFFu)) % sz;
+        }
+        case 11:                                         // Color Dreams (bits4-7: 8KB CHR)
+            return ((size_t)((s_nesExtMap.gxromReg >> 4) & 0x0Fu) * 0x2000u + ca) % sz;
+        case 66:                                         // GxROM (bits0-1: 8KB CHR)
+            return ((size_t)(s_nesExtMap.gxromReg & 0x03u) * 0x2000u + ca) % sz;
+        case 69: {                                       // Sunsoft FME-7 / 5B (8×1KB CHR)
+            const size_t slot = ca >> 10;
+            return ((size_t)s_nesExtMap.fmeChr[slot & 7u] * 0x0400u + (ca & 0x03FFu)) % sz;
         }
         default:
             return ca % sz;
@@ -1512,6 +1659,50 @@ void NES::MapperWr(u16 a, u8 v)
             } else {
                 if (!odd) { mmc3IrqEn = false; irqLine = false; }
                 else      { mmc3IrqEn = true; }
+            }
+            break;
+        }
+        case 7:                                          // AxROM
+            s_nesExtMap.axromReg = v;
+            mirrorMode = (v & 0x10u) ? 3 : 2;
+            break;
+        case 9:                                          // MMC2 (Punch-Out!!)
+        case 10: {                                       // MMC4 (Fire Emblem)
+            if (a >= 0xA000u && a < 0xB000u)      s_nesExtMap.mmc2Prg = (u8)(v & 0x0Fu);
+            else if (a >= 0xB000u && a < 0xC000u) s_nesExtMap.mmc2Chr[0] = (u8)(v & 0x1Fu);
+            else if (a >= 0xC000u && a < 0xD000u) s_nesExtMap.mmc2Chr[1] = (u8)(v & 0x1Fu);
+            else if (a >= 0xD000u && a < 0xE000u) s_nesExtMap.mmc2Chr[2] = (u8)(v & 0x1Fu);
+            else if (a >= 0xE000u && a < 0xF000u) s_nesExtMap.mmc2Chr[3] = (u8)(v & 0x1Fu);
+            else if (a >= 0xF000u)                mirrorMode = (v & 1u) ? 0 : 1;
+            break;
+        }
+        case 11:                                         // Color Dreams
+        case 66:                                         // GxROM
+            s_nesExtMap.gxromReg = v;
+            break;
+        case 69: {                                       // Sunsoft FME-7 / 5B
+            if (a < 0xA000u) {
+                s_nesExtMap.fmeCmd = (u8)(v & 0x0Fu);
+            } else if (a < 0xC000u) {
+                const u8 cmd = s_nesExtMap.fmeCmd;
+                if (cmd < 8)      s_nesExtMap.fmeChr[cmd] = v;
+                else if (cmd < 12) s_nesExtMap.fmePrg[cmd - 8] = v;
+                else if (cmd == 12) {
+                    switch (v & 3u) {
+                        case 0: mirrorMode = 1; break;   // 垂直
+                        case 1: mirrorMode = 0; break;   // 水平
+                        case 2: mirrorMode = 2; break;   // 单屏低
+                        default: mirrorMode = 3; break;  // 单屏高
+                    }
+                } else if (cmd == 13) {
+                    s_nesExtMap.fmeIrqEn    = (v & 0x01u) != 0;
+                    s_nesExtMap.fmeIrqCtrEn = (v & 0x80u) != 0;
+                    irqLine = false;
+                } else if (cmd == 14) {
+                    s_nesExtMap.fmeIrqCtr = (u16)((s_nesExtMap.fmeIrqCtr & 0xFF00u) | v);
+                } else if (cmd == 15) {
+                    s_nesExtMap.fmeIrqCtr = (u16)((s_nesExtMap.fmeIrqCtr & 0x00FFu) | ((u16)v << 8));
+                }
             }
             break;
         }

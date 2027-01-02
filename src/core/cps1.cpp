@@ -137,6 +137,17 @@ void CPS1::Reset()
 void CPS1::OpmStep(int clocks)
 {
     static const double kClkPerSample = 3579545.0 / (double)kCps1SndRate;   // ≈100.0
+    if (__builtin_expect(!opm.written, 0)) {
+        opmAccum += (double)clocks;
+        while (opmAccum >= kClkPerSample) {
+            opmAccum -= kClkPerSample;
+            opmOut[opmWr * 2] = 0;
+            opmOut[opmWr * 2 + 1] = 0;
+            opmWr = (opmWr + 1) & 8191;
+            opmTotal++;
+        }
+        return;
+    }
     for (int c = 0; c < clocks; c++) {
         int16_t s = opm.Clock();
         opmAccum += 1.0;
@@ -154,6 +165,17 @@ void CPS1::OpmStep(int clocks)
 void CPS1::OkiStep(int clocks)
 {
     static const double kClkPerSample = 1000000.0 / (double)kCps1SndRate;   // ≈27.94
+    if (__builtin_expect(oki.Status() == 0, 0)) {
+        okiAccum += (double)clocks;
+        while (okiAccum >= kClkPerSample) {
+            okiAccum -= kClkPerSample;
+            okiOut[okiWr * 2] = 0;
+            okiOut[okiWr * 2 + 1] = 0;
+            okiWr = (okiWr + 1) & 8191;
+            okiTotal++;
+        }
+        return;
+    }
     for (int c = 0; c < clocks; c++) {
         short pair;
         oki.Clock(&pair);
@@ -325,21 +347,36 @@ void CPS1::Wr16(u32 a, u16 v)
 }
 void CPS1::Wr32(u32 a, u32 v) { Wr16(a, (u16)(v >> 16)); Wr16(a + 2, (u16)v); }
 
-// ================= 调色板（cps1_build_palette 同式）=================
+// ================= 调色板（cps1_build_palette 同式，256 项预计算表消除 9,216 次除法）=================
 void CPS1::BuildPalette()
 {
-    // ★ R578 教训：gfxRam 0x30000 非 2 的幂——AND 掩码 0x2FFFF 会抹掉 bit16（0x10000 区全失）
-    u32 base = ((u32)cpsA[A_PAL_BASE] * 256) % 0x30000;           // 字基×2=字节
-    for (int page = 0; page < 6; page++)
-        for (int i = 0; i < 0x200; i++) {
-            u32 o = (base + (u32)(page * 0x400 + i * 2)) % 0x2FFFE;   // 每页 0x200 字=0x400 字节（留 1 字防越界）
-            u16 v = (u16)((gfxRam[o] << 8) | gfxRam[o + 1]);
-            int bright = 0x0F + ((v >> 12) << 1);
-            int r = ((v >> 8) & 0x0F) * 0x11 * bright / 0x2D;
-            int g = ((v >> 4) & 0x0F) * 0x11 * bright / 0x2D;
-            int b = (v & 0x0F) * 0x11 * bright / 0x2D;
-            pal565[page * 0x200 + i] = (u16)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+    static u16 s_r5[16][16], s_g6[16][16], s_b5[16][16];
+    static bool s_lutReady = false;
+    if (__builtin_expect(!s_lutReady, 0)) {
+        for (int br = 0; br < 16; br++) {
+            const int bright = 0x0F + (br << 1);
+            for (int c = 0; c < 16; c++) {
+                const int v = c * 0x11 * bright / 0x2D;
+                s_r5[br][c] = (u16)((v >> 3) << 11);
+                s_g6[br][c] = (u16)((v >> 2) << 5);
+                s_b5[br][c] = (u16)(v >> 3);
+            }
         }
+        s_lutReady = true;
+    }
+    // ★ R578 教训：gfxRam 0x30000 非 2 的幂——AND 掩码 0x2FFFF 会抹掉 bit16（0x10000 区全失）
+    u32 base = ((u32)cpsA[A_PAL_BASE] * 256u) % 0x30000u;         // 字基×2=字节
+    for (int page = 0; page < 6; page++) {
+        u32* dst = &pal565[page * 0x200];
+        u32 o = (base + (u32)(page * 0x400)) % 0x2FFFEu;
+        for (int i = 0; i < 0x200; i++) {
+            u16 v = (u16)((gfxRam[o] << 8) | gfxRam[o + 1]);
+            const int br = v >> 12;
+            dst[i] = (u32)(s_r5[br][(v >> 8) & 0x0F] | s_g6[br][(v >> 4) & 0x0F] | s_b5[br][v & 0x0F]);
+            o += 2u;
+            if (__builtin_expect(o >= 0x2FFFEu, 0)) o -= 0x2FFFEu;
+        }
+    }
 }
 
 // ================= 图块解码（gfx_layout 定案；4bpp 每字节一平面 bit7=px0）=================
@@ -388,41 +425,52 @@ void CPS1::RenderFrame()
             const int ty = wy >> shift, fy = wy & tmask;
             const u32 rowOff = (u32)((ty & 63) * 64);
             u16* dstRow = &fbCps[sy * 384];
-            int prevTx = -1;
-            u32 curPalBase = 0;
-            bool curHfl = false;
-            u32 curRowByte = 0;
-            bool curValid = false;
-            u16 curCode = 0;
-            for (int sx = 0; sx < 384; sx++) {
+            int sx = 0;
+            while (sx < 384) {
                 const int wx = sx + scx;
-                const int tx = wx >> shift, fx = wx & tmask;
-                if (tx != prevTx) {
-                    prevTx = tx;
-                    u32 e = sb + (rowOff + (u32)(tx & 63)) * 4u;
-                    if (e >= 0x30000u) e %= 0x30000u;
-                    curCode = (u16)((gfxRam[e] << 8) | gfxRam[e + 1]);
-                    if (layer == 2) curCode &= 0x3FFF;
+                const int tx = wx >> shift;
+                int fx = wx & tmask;
+                int span = ts - fx;
+                if (sx + span > 384) span = 384 - sx;
+
+                u32 e = sb + (rowOff + (u32)(tx & 63)) * 4u;
+                if (e >= 0x30000u) e %= 0x30000u;
+                u16 curCode = (u16)((gfxRam[e] << 8) | gfxRam[e + 1]);
+                if (layer == 2) curCode &= 0x3FFF;
+                const u32 base = (u32)(curCode & 0x3FFF) * tileBytes;
+                if (base + tileBytes <= gfxSz) {
                     const u16 attr = (u16)((gfxRam[e + 2] << 8) | gfxRam[e + 3]);
-                    curPalBase = (u32)((attr & 0x1F) + kSeg[layer]) * 16u;
-                    curHfl = ((attr >> 5) & 1) != 0;
+                    const u32 curPalBase = (u32)((attr & 0x1F) + kSeg[layer]) * 16u;
+                    const bool curHfl = ((attr >> 5) & 1) != 0;
                     const bool vfl = ((attr >> 6) & 1) != 0;
-                    const u32 base = (u32)(curCode & 0x3FFF) * tileBytes;
-                    curValid = (base + tileBytes <= gfxSz);
-                    if (curValid) {
-                        const int pyf = vfl ? (tmask - fy) : fy;
-                        curRowByte = base + (u32)pyf * rowStride;
+                    const int pyf = vfl ? (tmask - fy) : fy;
+                    const u32 curRowByte = base + (u32)pyf * rowStride;
+                    const u32* palSlice = &pal565[curPalBase & 0xBFFu];
+                    const int fixedWord = (layer == 0) ? ((curCode >> 5) & 1) : -1;
+                    int rem = span;
+                    while (rem > 0) {
+                        const int pxf = curHfl ? (tmask - fx) : fx;
+                        const int wordIdx = (fixedWord >= 0) ? fixedWord : (pxf >> 3);
+                        const u8* gp = gfxData + curRowByte + (u32)wordIdx * 4u;
+                        const u8 p0 = gp[0], p1 = gp[1], p2 = gp[2], p3 = gp[3];
+                        const int inSub = curHfl ? ((pxf & 7) + 1) : (8 - (pxf & 7));
+                        const int run = (rem < inSub) ? rem : inSub;
+                        if ((p0 | p1 | p2 | p3) != 0) {
+                            int bit = 7 - (pxf & 7);
+                            const int stepBit = curHfl ? 1 : -1;
+                            for (int k = 0; k < run; k++, bit += stepBit) {
+                                const u8 ci = (u8)(((p0 >> bit) & 1u) | (((p1 >> bit) & 1u) << 1)
+                                                 | (((p2 >> bit) & 1u) << 2) | (((p3 >> bit) & 1u) << 3));
+                                if (ci) dstRow[sx + k] = (u16)palSlice[ci];
+                            }
+                        }
+                        sx += run;
+                        fx += run;
+                        rem -= run;
                     }
+                } else {
+                    sx += span;
                 }
-                if (!curValid) continue;
-                const int pxf = curHfl ? (tmask - fx) : fx;
-                const int wordIdx = (layer == 0) ? ((curCode >> 5) & 1) : (pxf >> 3);
-                const u32 bit = 7u - (u32)(pxf & 7);
-                const u8* gp = gfxData + curRowByte + (u32)wordIdx * 4u;
-                const u8 ci = (u8)(((gp[0] >> bit) & 1u) | (((gp[1] >> bit) & 1u) << 1)
-                                 | (((gp[2] >> bit) & 1u) << 2) | (((gp[3] >> bit) & 1u) << 3));
-                if (!ci) continue;
-                dstRow[sx] = pal565[(curPalBase + ci) & 0xBFFu];
             }
         }
     }
@@ -439,19 +487,36 @@ void CPS1::RenderFrame()
         bool hfl = (attr >> 5) & 1, vfl = (attr >> 6) & 1;
         int bw = 1 << ((attr >> 8) & 0xF);                 // X 块尺寸（精灵数）
         int bh = 1 << ((attr >> 12) & 0xF);
-        for (int by = 0; by < bh; by++)
+        const u32* palSlice = &pal565[(pal * 16) & 0xBFF];
+        for (int by = 0; by < bh; by++) {
+            const int tileY = (int)y + by * 16;
+            if (tileY >= 224 || tileY + 16 <= 0) continue;
             for (int bx = 0; bx < bw; bx++) {
-                u32 t = (u32)code + (u32)by * bw + bx;     // 行主序块（MAME 语义再核 R579）
-                for (int py = 0; py < 16; py++)
-                    for (int px = 0; px < 16; px++) {
-                        int sx = (int)x + bx * 16 + px, sy = (int)y + by * 16 + py;
-                        if (sx < 0 || sx >= 384 || sy < 0 || sy >= 224) continue;
-                        int pxf = hfl ? 15 - px : px, pyf = vfl ? 15 - py : py;
-                        u8 ci = TilePix(1, t, pxf, pyf);   // 精灵用 16x16 布局
-                        if (!ci) continue;
-                        fbCps[sy * 384 + sx] = pal565[((pal * 16) + ci) & 0xBFF];
+                const int tileX = (int)x + bx * 16;
+                if (tileX >= 384 || tileX + 16 <= 0) continue;
+                const u32 t = (u32)code + (u32)by * (u32)bw + (u32)bx;
+                const u32 tBase = (t & 0x3FFFu) * 128u;
+                if (tBase + 128u > gfxSz) continue;
+                const int py0 = (tileY < 0) ? -tileY : 0;
+                const int py1 = (tileY + 16 > 224) ? (224 - tileY) : 16;
+                const int px0 = (tileX < 0) ? -tileX : 0;
+                const int px1 = (tileX + 16 > 384) ? (384 - tileX) : 16;
+                for (int py = py0; py < py1; py++) {
+                    const int pyf = vfl ? (15 - py) : py;
+                    const u8* rowG = gfxData + tBase + (u32)pyf * 8u;
+                    u16* dstRow = &fbCps[(tileY + py) * 384 + tileX];
+                    if ((rowG[0] | rowG[1] | rowG[2] | rowG[3] | rowG[4] | rowG[5] | rowG[6] | rowG[7]) == 0) continue;
+                    for (int px = px0; px < px1; px++) {
+                        const int pxf = hfl ? (15 - px) : px;
+                        const u8* gp = rowG + (u32)(pxf >> 3) * 4u;
+                        const u32 bit = 7u - (u32)(pxf & 7);
+                        const u8 ci = (u8)(((gp[0] >> bit) & 1u) | (((gp[1] >> bit) & 1u) << 1)
+                                         | (((gp[2] >> bit) & 1u) << 2) | (((gp[3] >> bit) & 1u) << 3));
+                        if (ci) dstRow[px] = (u16)palSlice[ci];
                     }
+                }
             }
+        }
     }
 }
 

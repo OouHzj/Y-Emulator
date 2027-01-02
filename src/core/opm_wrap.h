@@ -11,8 +11,10 @@ public:
     opm_t chip = {};
     int32_t lastMixL = 0;            // ★ R583：内部混合累加器快照（考卷用）
     int32_t maxAbsMix = 0;           // 全帧最大 |mix|
-    void Init() { OPM_Reset(&chip, opm_flags_none); }
+    bool written = false;            // 无寄存器写入时 OPM 输出恒 0，避免空跑 59,659 次门级时钟
+    void Init() { OPM_Reset(&chip, opm_flags_none); lastMixL = 0; maxAbsMix = 0; written = false; konDbg[0] = konDbg[1] = konDbg[2] = konDbg[3] = 0; }
     void Write(uint32_t port, uint8_t data) {
+        written = true;
         OPM_Write(&chip, port, data);
         // ★ R583 订正（深化）：真实芯片写经 32 时钟 busy 窗口 + DoRegWrite 相位提交——
         //   集中跑的 OpmStep 与 Z80 写时序错位。同步提交 + **等相位**：slot 写需
