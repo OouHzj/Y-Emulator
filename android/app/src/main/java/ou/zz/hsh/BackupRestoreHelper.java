@@ -252,29 +252,33 @@ final class BackupRestoreHelper {
                             File dst = new File(filesDir, safeRel);
                             File parent = dst.getParentFile();
                             if (parent != null && !parent.exists()) parent.mkdirs();
-                            File tmp = new File(parent != null ? parent : filesDir, dst.getName() + ".tmp");
+                            File tmp = new File(parent != null ? parent : filesDir,
+                                    dst.getName() + ".tmp." + System.nanoTime());
                             FileOutputStream fos = new FileOutputStream(tmp);
                             long written = 0;
                             boolean over = false;
                             int n;
-                            while ((n = zis.read(buf)) > 0) {
-                                written += n;
-                                if (written > MAX_ENTRY_BYTES) {
-                                    over = true;
-                                    break;
+                            try {
+                                while ((n = zis.read(buf)) > 0) {
+                                    written += n;
+                                    if (written > MAX_ENTRY_BYTES) {
+                                        over = true;
+                                        break;
+                                    }
+                                    fos.write(buf, 0, n);
                                 }
-                                fos.write(buf, 0, n);
+                                fos.flush();
+                                try { fos.getFD().sync(); } catch (Throwable ignored) { }
+                            } finally {
+                                fos.close();
                             }
-                            fos.flush();
-                            fos.close();
                             zis.closeEntry();
                             if (over || written == 0) {
                                 tmp.delete();
                                 counts[3]++;
                                 continue;
                             }
-                            if (dst.exists()) dst.delete();
-                            if (!tmp.renameTo(dst)) {
+                            if (!atomicReplace(tmp, dst)) {
                                 tmp.delete();
                                 counts[3]++;
                                 continue;
@@ -331,9 +335,15 @@ final class BackupRestoreHelper {
         if (!isSafeSingleSegment(base)) return null;
         String low = base.toLowerCase(Locale.US);
         if ("saves".equals(dir) && isValidSlotName(base)) return "saves/" + base;
-        if ("battery".equals(dir) && low.endsWith(".sav")) return "sram/" + base;
+        if ("battery".equals(dir) && isValidBatteryName(base)) return "sram/" + base;
         if ("configs".equals(dir) && low.endsWith(".cfg")) return "configs/" + base;
         return null;
+    }
+
+    static boolean isValidBatteryName(String name) {
+        if (!isSafeSingleSegment(name)) return false;
+        String low = name.toLowerCase(Locale.US);
+        return low.endsWith(".sav") || low.endsWith(".srm") || low.endsWith(".mcr");
     }
 
     private static boolean isSafeSingleSegment(String seg) {
@@ -349,7 +359,7 @@ final class BackupRestoreHelper {
         return true;
     }
 
-    private static boolean isValidSlotName(String name) {
+    static boolean isValidSlotName(String name) {
         if (!isSafeSingleSegment(name)) return false;
         if ("slot_auto.sav".equals(name) || "slot_auto.png".equals(name)) return true;
         if (name.length() == 9 && name.startsWith("slot")) {
@@ -359,7 +369,71 @@ final class BackupRestoreHelper {
                 return low.endsWith(".sav") || low.endsWith(".png");
             }
         }
+        // 逐游戏独立自动槽：slot_auto_<gameKey>.sav / .png（与 C++ IsValidSlotFilename 100% 同构）
+        if (name.startsWith("slot_auto_") && name.length() > 14) {
+            String low = name.toLowerCase(Locale.US);
+            if (low.endsWith(".sav") || low.endsWith(".png")) {
+                int keyLen = name.length() - 14;
+                if (keyLen >= 1 && keyLen <= 56) {
+                    for (int i = 0; i < keyLen; i++) {
+                        char c = name.charAt(10 + i);
+                        boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                                || (c >= '0' && c <= '9') || c == '_' || c == '-';
+                        if (!ok) return false;
+                    }
+                    return true;
+                }
+            }
+        }
         return false;
+    }
+
+    // 同目录原子替换：在 POSIX/Android 上直接 rename 覆盖，绝不先删除已有有效存档；
+    // 若底层文件系统不支持覆盖 rename，则先将旧档移至 .bak，替换失败时自动回滚恢复旧档。
+    static boolean atomicReplace(File tmp, File dst) {
+        if (tmp == null || dst == null || !tmp.isFile()) return false;
+        if (tmp.renameTo(dst)) return true;
+        if (!dst.exists()) return false;
+        File bak = new File(dst.getParentFile(), dst.getName() + ".bak." + System.nanoTime());
+        if (!dst.renameTo(bak)) return false;
+        if (tmp.renameTo(dst)) {
+            try { bak.delete(); } catch (Throwable ignored) { }
+            return true;
+        }
+        try { bak.renameTo(dst); } catch (Throwable ignored) { }
+        return false;
+    }
+
+    static boolean atomicWriteBytes(File dst, byte[] data, int len) {
+        if (dst == null || data == null || len < 0 || len > data.length) return false;
+        File parent = dst.getParentFile();
+        if (parent != null && !parent.exists() && !parent.mkdirs()) return false;
+        File tmp = new File(parent != null ? parent : dst.getParentFile(),
+                dst.getName() + ".tmp." + System.nanoTime());
+        FileOutputStream fos = null;
+        try {
+            fos = new FileOutputStream(tmp);
+            if (len > 0) fos.write(data, 0, len);
+            fos.flush();
+            try { fos.getFD().sync(); } catch (Throwable ignored) { }
+            fos.close();
+            fos = null;
+            if (!atomicReplace(tmp, dst)) {
+                try { tmp.delete(); } catch (Throwable ignored) { }
+                return false;
+            }
+            return true;
+        } catch (Throwable e) {
+            Log.w("YCore", "原子写入失败: " + dst.getName() + " " + e);
+            return false;
+        } finally {
+            if (fos != null) {
+                try { fos.close(); } catch (Throwable ignored) { }
+            }
+            if (tmp.exists() && !tmp.equals(dst)) {
+                try { tmp.delete(); } catch (Throwable ignored) { }
+            }
+        }
     }
 
     private static int addDirEntries(ZipOutputStream zos, File dir, String prefix,
@@ -375,7 +449,7 @@ final class BackupRestoreHelper {
             if (onlyValidSlots) {
                 if (!isValidSlotName(nm)) continue;
             } else if ("battery/".equals(prefix)) {
-                if (!low.endsWith(".sav")) continue;
+                if (!isValidBatteryName(nm)) continue;
             } else if ("configs/".equals(prefix)) {
                 if (!low.endsWith(".cfg")) continue;
             }

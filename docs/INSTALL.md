@@ -8,21 +8,21 @@
 
 | 平台 | 文件名 | 说明 |
 | :--- | :--- | :--- |
-| **Windows x64** | `Y-Emulator-v1.3.2-win64.zip` | 绿色便携压缩包，内含 `hmds.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `TEST_REPORT.md` |
-| **Android** | `Y-Emulator-v1.3.2-android.apk` | 通用正式版 APK（内置 `arm64-v8a` / `armeabi-v7a` / `x86_64` 原生库） |
+| **Windows x64** | `Y-Emulator-v1.4.0-win64.zip` | 绿色便携压缩包，内含 `hmds.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `TEST_REPORT.md` |
+| **Android** | `Y-Emulator-v1.4.0-android.apk` | 通用正式版 APK（内置 `arm64-v8a` / `armeabi-v7a` / `x86_64` 原生库） |
 | **完整性校验** | `SHA256SUMS.txt` | 发行版所有产物的 SHA-256 校验清单 |
 
-> 💡 **从旧版本升级**　请先备份存档。Windows 用户建议解压到新目录，保留原有游戏与存档目录。Android 用户可直接安装新版 APK，系统会核对签名。原正式版在系统设置里可能显示为 `1.1911`，新版显示 `1.3.2`。遇到签名不一致的提示时请先核对安装来源，避免卸载造成应用私有存档丢失。
+> 💡 **从旧版本升级**　请先备份存档。Windows 用户建议解压到新目录，保留原有游戏与存档目录。Android 用户可直接覆盖安装新版 APK，系统会核对签名（沿用原包名 `ou.zz.hsh` 与正式版签名，`versionCode` 升至 `1913`，版本号显示为 `1.4.0`）。遇到签名不一致的提示时请先核对安装来源，避免卸载造成应用私有存档丢失。
 
 ### 1.1 校验文件完整性（可选）
 
 Windows PowerShell：
 ```powershell
-Get-FileHash Y-Emulator-v1.3.2-win64.zip -Algorithm SHA256
-Get-FileHash Y-Emulator-v1.3.2-android.apk -Algorithm SHA256
+Get-FileHash Y-Emulator-v1.4.0-win64.zip -Algorithm SHA256
+Get-FileHash Y-Emulator-v1.4.0-android.apk -Algorithm SHA256
 ```
 
-Linux / macOS 用户可把压缩包、APK、`TEST_REPORT-v1.3.2.md` 和 `SHA256SUMS.txt` 放在同一目录，再执行对应系统的命令。
+Linux / macOS 用户可把压缩包、APK、`TEST_REPORT-v1.4.0.md` 和 `SHA256SUMS.txt` 放在同一目录，再执行对应系统的命令。
 ```bash
 sha256sum -c SHA256SUMS.txt       # Linux
 shasum -a 256 -c SHA256SUMS.txt  # macOS
@@ -30,7 +30,7 @@ shasum -a 256 -c SHA256SUMS.txt  # macOS
 
 ### 1.2 Windows 便携模式
 
-- 解压 `Y-Emulator-v1.3.2-win64.zip` 到任意英文或中文目录（建议避开受 UAC 保护的系统目录）。
+- 解压 `Y-Emulator-v1.4.0-win64.zip` 到任意英文或中文目录（建议避开受 UAC 保护的系统目录）。
 - 在 `hmds.exe` 同级目录新建空文件 `portable.flag`，启动时会以程序所在目录为工作目录，方便一起管理配置、封面和截图。
 - 也可以在 PowerShell 中运行 `.\hmds.exe --portable --rewind`，以便携模式进入游戏库并启用倒带。
 - **迁移或删除程序目录前请先备份进度**。与游戏同名的卡带存档可能位于原游戏目录，请与即时存档一起保留。

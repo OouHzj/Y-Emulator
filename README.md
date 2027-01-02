@@ -20,7 +20,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-10B981?style=for-the-badge" alt="License GPL-3.0" /></a>
-  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.3.2-0EA5E9?style=for-the-badge" alt="Release v1.3.2" /></a>
+  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.4.0-0EA5E9?style=for-the-badge" alt="Release v1.4.0" /></a>
   <a href="https://github.com/OouHzj/Y-Emulator/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/OouHzj/Y-Emulator/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
   <img src="https://img.shields.io/badge/Cores-18_%2B_J2ME-14B8A6?style=for-the-badge" alt="18 Cores + J2ME" />
   <img src="https://img.shields.io/badge/C%2B%2B20-Win64_%7C_Android_%7C_Linux-1F2937?style=for-the-badge" alt="Platforms" />
@@ -32,13 +32,11 @@
 
 > 🌱 **持续更新说明**：此版本不会是最终版，项目会保持缓慢、稳定的持续更新。
 
-> 🛠️ **2026.12.30 · [v1.3.2 正式版](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.3.2)**　存档保护 · 倒带提速 · NDS HD 双屏合成优化
+> 🛠️ **2027.01.02 · [v1.4.0 正式版](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.4.0)**　多机种画质与帧率双优化 · 五机种硬件精度修复 · 存档原子保护 · 完整 SDL2 桌面端
 >
-> 换游戏后，倒带记录从新游戏开始。SFC 软复位保留电池存档，NDS 修复了大于 512 KiB 的存档导入不完整的问题，最高支持 8 MiB。
+> **画质与帧率全面升级**：GBA / SFC / GB 实测帧率分别提升 **+40.0%** / **+86.8%** / **+36.6%**，新增零开销 `AGB-001`/`CGB-001` LCD 校色与跨平台 2×–6× 边缘自适应高清；PS1 新增 **真 2×（`640×480`）内部 3D 光栅** 与 128 KiB 记忆卡 `.mcr`；NDS 修复 4×–6× 下 3D 回退 1× 与 UI 暗边并优化 ARM/Thumb 与 3D 管线；Win64 单屏原生比例高清直出、Android 升级 9-tap xBR / 分模式着色器 / Ping-Pong 双纹理与原子存档备份、Linux/macOS 上线完整可玩 SDL2 前端。
 >
-> 本机实测，NDS 单次倒带快照耗时从 `2.20 ms` 降至 `0.87 ms`。高清放大新旧版本对照共 **120 组**，输出像素逐字节一致。
->
-> [查看本次更新日志](CHANGELOG.md) · [存档与倒带说明](docs/USER_GUIDE.md#四存档与金手指) · [测试与性能数据](#-可复现测试与性能基准说明)
+> [查看本次更新日志](CHANGELOG.md) · [用户手册](docs/USER_GUIDE.md) · [测试与性能数据](#-可复现测试与性能基准说明)
 
 ## ✨ 项目简介
 
@@ -178,8 +176,8 @@ flowchart TB
 | 套件 | 干净克隆可复现？ | CI 运行状态 | 验证内容 |
 | :--- | :---: | :---: | :--- |
 | `ycore-cli --selftest` | ✅ | Linux & Windows CI | 核心门面空载健壮性 |
-| [`ycore-safety-test`](tools/safety_test.cpp) | ✅ | Linux / ASan+UBSan / Windows CI | **108 项**检查，覆盖畸形 ROM、压缩包与 DOS 沙箱、全核心电池存档隔离、PS1/GB/GBA/SFC/NDS 硬件回归、跨游戏倒带、双屏倍率切换与音频 DSP 边界 |
-| 17 核内置开源夹具确定性校验 | ✅ | Linux / ASan+UBSan / Windows CI | 运行指定帧数，逐一比对 17 个内置样例的屏幕哈希 |
+| [`ycore-safety-test`](tools/safety_test.cpp) | ✅ | Linux / ASan+UBSan / Windows CI | **124 项**检查，覆盖畸形 ROM、压缩包与 DOS 沙箱、原子存档状态码、运行态自检只读保护、PS1 真 2× 3D / NDS 4×–6× 3D 透传、`retro_hd.h`、跨核电池隔离与硬件回归 |
+| 17 核内置开源夹具确定性校验（19 份） | ✅ | Linux / ASan+UBSan / Windows CI | 逐一比对 19 份内置样例的全部屏幕哈希（含 NDS 上下双屏及 `nds-2d-input.nds` 按键响应） |
 | Linux SDL2 桌面端构建 (`ycore-sdl`) | ✅ | Linux CI (`libsdl2-dev`) | 验证完整 SDL2 图形/音频/手柄前端在 Linux 下编译与启动 |
 | Android 3-ABI NDK 构建与 APK 卫生检查 | ✅ | Android CI (`ubuntu-latest`) | 编译 `arm64-v8a` / `armeabi-v7a` / `x86_64` 调试包，自动验证三架构 `.so` 与最小权限白名单 |
 | `hmds.exe --selfcheck` | ✅ (Windows) | Windows CI | **14 项无 ROM 自检（688 条断言）**，覆盖显示/统计/SFC/SPC700/音频/Class/JAR/JVM/N64/RMS/DOS/快捷键 |
@@ -189,9 +187,17 @@ flowchart TB
 
 > 可在 [GitHub Actions](https://github.com/OouHzj/Y-Emulator/actions/workflows/ci.yml) 查看每次提交的 Linux / Windows 测试报告。正式版的验证结果请以对应 [Release](https://github.com/OouHzj/Y-Emulator/releases) 随附的报告为准。
 
-### 2. NDS 倒带与高清放大实测（2026.12.30 · Win64）
+### 2. 多机种核心与 NDS 倒带/高清实测（Win64 本机同条件对比）
 
-使用仓库自带的 [NDS 2D 多图层样例](samples/nds-2d-layers.nds)，在同一台 Windows 11 电脑上交替运行[优化前后的代码](https://github.com/OouHzj/Y-Emulator/compare/84627b2...5d7c593)，每项取 5 轮耗时中位数。
+**v1.4.0 多核心帧时实测（2027.01.02 · MSYS2 UCRT64 GCC 16.2.0 · 3 轮中位数）**：
+
+| 核心 | 测试夹具（帧数） | 优化前 (`1c2e401`) | v1.4.0 | 帧率提升 | 说明 |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| **GBA** | `gba/hmds-demo.gba` (600) | `2.107 ms` (`474.7 FPS`) | **`1.504 ms` (`664.7 FPS`)** | **+40.0%** | 纯 CPU+PPU+音频实算 |
+| **SFC** | `gba/hmds-sfcdemo.bin` (600) | `0.824 ms` (`1213.3 FPS`) | **`0.441 ms` (`2266.6 FPS`)** | **+86.8%** | 瓦片跨度 PPU + 零除法总线 + SPC700/SDSP |
+| **GB** | `gba/hmds-gbtest.gb` (600) | `0.240 ms` (`4165.3 FPS`) | **`0.176 ms` (`5691.3 FPS`)** | **+36.6%** | 零拷贝 Bank 缓存 + 内联 APU + HALT 跳步 |
+
+**NDS 倒带与单屏高清放大实测（`samples/nds-2d-layers.nds` · 5 轮中位数）**：
 
 | 测试项目 | 优化前 | 优化后 | 耗时降低 |
 | :--- | ---: | ---: | ---: |
@@ -215,8 +221,8 @@ flowchart TB
 ### 方式一：下载预编译发行版（推荐玩家）
 
 前往 [**GitHub Releases**](https://github.com/OouHzj/Y-Emulator/releases) 下载对应平台文件（建议对照 `SHA256SUMS.txt` 校验）：
-- **Windows 64 位绿色版**：下载 **`Y-Emulator-v1.3.2-win64.zip`**（内含 `hmds.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `TEST_REPORT.md`），解压双击 `hmds.exe` 即可打开游戏库。
-- **Android 正式版 APK**：下载安装 **`Y-Emulator-v1.3.2-android.apk`**（含 `arm64-v8a` / `armeabi-v7a` / `x86_64` 原生库）。
+- **Windows 64 位绿色版**：下载 **`Y-Emulator-v1.4.0-win64.zip`**（内含 `hmds.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `TEST_REPORT.md`），解压双击 `hmds.exe` 即可打开游戏库。
+- **Android 正式版 APK**：下载安装 **`Y-Emulator-v1.4.0-android.apk`**（含 `arm64-v8a` / `armeabi-v7a` / `x86_64` 原生库）。
 
 ### 方式二：从源码编译（开发者）
 

@@ -20,7 +20,7 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-10B981?style=for-the-badge" alt="License GPL-3.0" /></a>
-  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.3.2-0EA5E9?style=for-the-badge" alt="Release v1.3.2" /></a>
+  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.4.0-0EA5E9?style=for-the-badge" alt="Release v1.4.0" /></a>
   <a href="https://github.com/OouHzj/Y-Emulator/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/OouHzj/Y-Emulator/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
   <img src="https://img.shields.io/badge/Cores-18_%2B_J2ME-14B8A6?style=for-the-badge" alt="18 Cores + J2ME" />
   <img src="https://img.shields.io/badge/C%2B%2B20-Win64_%7C_Android_%7C_Linux-1F2937?style=for-the-badge" alt="Platforms" />
@@ -32,11 +32,9 @@
 
 > 🌱 **Ongoing Development**: This release is not the final version — **Y-Emulator** will continue to receive steady, unhurried updates over time.
 
-> 🛠️ **December 30, 2026 · [v1.3.2 release](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.3.2)**　Save protection, faster rewind and NDS HD rendering
+> 🛠️ **January 2, 2027 · [v1.4.0 release](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.4.0)**　Multi-System Graphics & FPS Upgrade · 5-Core Hardware Accuracy · Atomic Saves · Full SDL2 Desktop
 >
-> This update focuses on **saves, rewind, and NDS dual-screen rendering**. Rewind starts fresh when you switch games. SFC soft resets preserve cartridge SRAM, and NDS imports now retain the full contents of saves larger than 512 KiB, up to 8 MiB.
->
-> On our Win64 test machine, capturing an NDS rewind snapshot fell from `2.20 ms` to `0.87 ms`. All **120** scaling comparisons produced byte-identical pixels.
+> Major graphics, accuracy, and speed release across **GBA (+40.0% FPS)**, **SFC (+86.8% FPS)**, **GB/GBC (+36.6% FPS)**, **PS1 (true 2× `640×480` 3D + `.mcr` Memory Card)**, and **NDS (4×–6× 3D pass-through, UI fringe fix, ARM/Thumb hot-path)**. Adds Win64 direct single-screen HD (`Ctrl+H/G/P`), Android 9-tap xBR / per-mode shaders / Ping-Pong textures / atomic saves, a full playable Linux/macOS SDL2 frontend, and 4-job CI including ASan + UBSan (**124** safety & hardware checks).
 >
 > [Changelog](CHANGELOG.md) · [Save handling](docs/SAVE.md) · [Verification and benchmarks](#-reproducible-verification--benchmark-scope)
 
@@ -50,7 +48,7 @@ Key features:
 - 🖥️ **Modern Win64 Desktop Frontend**: Native Win32 + GDI+ dark-emerald library with native drag-and-drop import, in-place multi-ROM import, instant search, platform filters, favorites & tags, read-only 2K atlas detection, translucent in-game HUD with live HD hit rate, unified all-core battery persistence, XInput controllers, rewind, save states, NDS mic/lid/RTC hotkeys, and built-in Action Replay cheat engine + memory scanner.
 - 🐧 **Playable Linux / macOS SDL2 Desktop Frontend & CLI**: Complete SDL2 windowing, 48 kHz audio, NDS dual-screen layouts & mouse touch, GameController hotplug, archive resolution, save states, rewind, and NDS HD 2.0, alongside headless `ycore-cli`.
 - 📱 **Native Android Frontend**: 36 pure-Java UI modules + JNI + OpenGL ES shaders (Sharp Bilinear / CRT / LCD / Vibrant) + low-latency AAudio, per-core adaptive virtual controls, free dual-screen layout dragging, zero-permission software mic blow, offline cheat support, and **automatic 2K pack loading on game start**.
-- 🧪 **Reproducible 4-Job Verification & Sanitizers**: CMake, CTest, and [`tools/ci_report.py`](tools/ci_report.py) run on Linux (real SDL2), Linux ASan + UBSan, Windows MinGW-w64, and Android 3-ABI NDK CI — covering 17 bundled fixtures, **108** safety & hardware regression checks, Windows 14-suite self-checks, and APK permission whitelist validation.
+- 🧪 **Reproducible 4-Job Verification & Sanitizers**: CMake, CTest, and [`tools/ci_report.py`](tools/ci_report.py) run on Linux (real SDL2), Linux ASan + UBSan, Windows MinGW-w64, and Android 3-ABI NDK CI — covering 19 bundled fixtures across 17 cores (including NDS dual-screen & input checks), **124** safety & hardware regression checks, Windows 14-suite self-checks, and APK permission whitelist validation.
 - 🔒 **Offline & Privacy-First**: Zero telemetry, zero analytics, zero network calls, and documented local sandbox boundaries in [`SECURITY.md`](SECURITY.md).
 
 ---
@@ -151,8 +149,8 @@ We ran the [bundled NDS fixture](samples/nds-2d-layers.nds) on one Windows 11 ma
 ### Prebuilt Binaries
 
 Download from [**GitHub Releases**](https://github.com/OouHzj/Y-Emulator/releases) and verify with `SHA256SUMS.txt`:
-- **Windows x64**: **`Y-Emulator-v1.3.2-win64.zip`** (portable archive containing `hmds.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `TEST_REPORT.md`).
-- **Android**: **`Y-Emulator-v1.3.2-android.apk`** (`arm64-v8a` / `armeabi-v7a` / `x86_64`).
+- **Windows x64**: **`Y-Emulator-v1.4.0-win64.zip`** (portable archive containing `hmds.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and `TEST_REPORT.md`).
+- **Android**: **`Y-Emulator-v1.4.0-android.apk`** (`arm64-v8a` / `armeabi-v7a` / `x86_64`).
 
 ### Build from Source
 

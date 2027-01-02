@@ -104,6 +104,8 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
     private static native void nativeSetNdsRtc(boolean useReal, long offsetSec);  // R1839: NDS RTC 自定义偏移
     private static native String nativeNdsHdPack(String root, String expectedId, int[] stats);
     private static native void nativeSetNds3DScale(int scale);          // R1901: 1–6× 双屏输出，3D 光栅上限 3×
+    private static native void nativeSetLcdColor(boolean on);           // GBA/GBC 硬件 LCD 液晶校色
+    private static native void nativeSetPsxScale(int scale);            // PS1 3D 内部分辨率倍率（1=原生 2=高清2×）
     private static native void nativeSetDisplayOptions(int aspectMode, boolean integerScale, int gbPalette);  // R1840
     private static native void nativeSetFrameSkip(int mode);   // R1840: 动态智能/固定跳帧
     private static native void nativeSetSmooth120(boolean on); // R1857: 120Hz 原速平滑补帧
@@ -130,6 +132,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
     private static native String[] nativeGetDiscLabels();
     private static native String nativeSwapDisc(int idx);
     private static native boolean nativeFlushBattery();   // R1812: 主动原子落盘电池 .sav
+    private static native int nativeFlushBatteryStatus(); // 区分 OK/UNCHANGED/WRITE_FAILED/CORRUPT_SOURCE
     private static native void nativeStop();
     private static native void nativeSetPaused(boolean on);   // R1268
     private static native void nativeSetKeys(int mask);
@@ -164,7 +167,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
             if (!loaded || inHomeMode || paused) return;
             final int min = prefs != null ? prefs.getInt("save.autoIntervalMin", 3) : 0;
             if (min <= 0) return;
-            try { nativeFlushBattery(); } catch (Throwable ignored) { }
+            flushBatteryChecked("auto-timer");
             try { scr().triggerSaveAutoSlot(); } catch (Throwable ignored) { }
             if (autoSaveHandler != null) {
                 autoSaveHandler.postDelayed(this, min * 60000L);
@@ -266,6 +269,8 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
             nativeSetDisplayOptions(prefs.getInt("gpu.aspect", 0),
                     prefs.getBoolean("gpu.integer", false),
                     prefs.getInt("gpu.gbPal", 0));
+            nativeSetLcdColor(prefs.getBoolean("gpu.lcdColor", false));
+            nativeSetPsxScale(clampPsxScale(prefs.getInt("gpu.psxScale", 1)));
             nativeSetFrameSkip(prefs.getInt("emu.frameSkip", 0));
             nativeSetSmooth120(effectiveSmooth120());
             nativeSetNds3DScale(NdsToolsHelper.clampHdScale(prefs.getInt("nds.3dScale", 1)));
@@ -901,6 +906,8 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
         { "gpu.aspect", "R1840 屏幕宽高比 0=原比例 1=4:3 2=16:9 3=铺满" },
         { "gpu.integer", "R1840 整数像素缩放开关（默认关）" },
         { "gpu.gbPal", "R1840 GB 经典四色调色板 0=关 1..4=绿/灰/琥珀/冰蓝" },
+        { "gpu.lcdColor", "GBA/GBC 硬件液晶校色开关（默认关）" },
+        { "gpu.psxScale", "PS1 3D 渲染倍率 1=原生320x240 2=高清640x480（默认 1）" },
         { "emu.frameSkip", "R1840 跳帧节能档位 0=关 1=智能自动 2=跳1帧 3=跳2帧" },
         { "emu.smooth120", "R1857 1x原速120帧硬件PPU子帧插值开关（120Hz高刷屏默认开）" },
         { "ui.startupIntro", "R1857 启动开屏动画开关（加速版矢量开屏，默认开）" },
@@ -908,9 +915,17 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
         { "disclaimer.done", "首次内测声明已确认" },
     };
 
+    private static int clampPsxScale(int scale) {
+        return scale >= 2 ? 2 : 1;
+    }
+
     private void resetAllSettings() {
         prefs.edit().clear().apply();
         // 立刻能生效的部分；其余（布局坐标、键位）下次启动读回默认
+        try {
+            nativeSetLcdColor(false);
+            nativeSetPsxScale(1);
+        } catch (Throwable ignored) { }
         loadBinds();
         if (pad != null) {
             pad.loadPadLayout();
@@ -1536,6 +1551,8 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
                 @Override public boolean effectiveIntegerScale() { return perGame().effectiveIntegerScale(); }
                 @Override public int effectiveGbPalette() { return perGame().effectiveGbPalette(); }
                 @Override public int effectiveFrameSkip() { return perGame().effectiveFrameSkip(); }
+                @Override public boolean lcdColorEnabled() { return prefs.getBoolean("gpu.lcdColor", false); }
+                @Override public int psxScale() { return clampPsxScale(prefs.getInt("gpu.psxScale", 1)); }
                 @Override public boolean smooth120Enabled() { return effectiveSmooth120(); }
                 @Override public boolean startupIntroEnabled() { return prefs.getBoolean("ui.startupIntro", true); }
                 @Override public int currentSpeedMilli() { return speedMilli; }
@@ -1566,6 +1583,15 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
                         prefs.edit().putInt("emu.frameSkip", mode).apply();
                         applyEffectiveGameSettings();
                     }
+                }
+                @Override public void onSelectLcdColor(boolean on) {
+                    prefs.edit().putBoolean("gpu.lcdColor", on).apply();
+                    try { nativeSetLcdColor(on); } catch (Throwable ignored) { }
+                }
+                @Override public void onSelectPsxScale(int scale) {
+                    int sc = clampPsxScale(scale);
+                    prefs.edit().putInt("gpu.psxScale", sc).apply();
+                    try { nativeSetPsxScale(sc); } catch (Throwable ignored) { }
                 }
                 @Override public void onSelectSmooth120(boolean on) {
                     prefs.edit().putBoolean("emu.smooth120", on).apply();
@@ -1957,7 +1983,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
             flushPlaySession();
             captureLiveCover(false);
             nativeSetPaused(true);
-            try { nativeFlushBattery(); } catch (Throwable ignored) { }
+            flushBatteryChecked("enter-home");
             if (perGame().effectiveAutoSaveOnPause()) {
                 try { scr().triggerSaveAutoSlot(); } catch (Throwable ignored) { }
             }
@@ -2077,6 +2103,8 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
             nativeSetDisplayOptions(pg.effectiveAspectMode(),
                     pg.effectiveIntegerScale(),
                     pg.effectiveGbPalette());
+            nativeSetLcdColor(prefs.getBoolean("gpu.lcdColor", false));
+            nativeSetPsxScale(clampPsxScale(prefs.getInt("gpu.psxScale", 1)));
             nativeSetFrameSkip(pg.effectiveFrameSkip());
             nativeSetSmooth120(effectiveSmooth120());
             nativeSetNds3DScale(pg.effectiveNds3dScale());
@@ -2950,6 +2978,10 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
         prefs.edit().putString("lastRom", path).putInt("layout", layoutMode).apply();
         nativeSetLayout(layoutMode);
         nativeSetShader(prefs.getInt("gpu.shader", 0));
+        try {
+            nativeSetLcdColor(prefs.getBoolean("gpu.lcdColor", false));
+            nativeSetPsxScale(clampPsxScale(prefs.getInt("gpu.psxScale", 1)));
+        } catch (Throwable ignored) { }
         nativeStart(path);
         if (fpsShow) resetFpsHudAnchor(true);
         String loadErr = null;
@@ -3135,6 +3167,17 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
         Log.i("YCore", "多窗口模式：" + inMultiWindow);
     }
 
+    private void flushBatteryChecked(String scene) {
+        try {
+            final int st = nativeFlushBatteryStatus();
+            if (st == 4) {
+                Log.e("YCore", "[" + scene + "] battery save write failed; dirty flag preserved for retry");
+            } else if (st == 5) {
+                Log.e("YCore", "[" + scene + "] battery save source corrupt/empty; refused overwrite to protect file");
+            }
+        } catch (Throwable ignored) { }
+    }
+
     protected void onPause() {
         super.onPause();
         if (speedBtn != null) speedBtn.removeCallbacks(fastStart);
@@ -3149,7 +3192,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
         stopAutoSaveTimer();
         nativeSetPaused(true);
         if (loaded && !inHomeMode) {
-            try { nativeFlushBattery(); } catch (Throwable ignored) { }
+            flushBatteryChecked("on-pause");
             if (perGame().effectiveAutoSaveOnPause()) {
                 try { scr().triggerSaveAutoSlot(); } catch (Throwable ignored) { }
             }

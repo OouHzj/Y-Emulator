@@ -6,7 +6,9 @@
 
 ---
 
-## [1.4.0] — 开发中（主干分支 · 全核心电池存档保护 · 五机种硬件精度修复 · SDL2 完整桌面端 · 4 路 CI 与 Sanitizer 验证）
+## [1.4.0] — 2027-01-02（多机种画质与帧率双优化 · 五机种硬件精度修复 · 存档原子保护 · 完整 SDL2 桌面端）
+
+> 🌱 [下载 Windows x64 绿色版与 Android 通用正式版](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.4.0) · [查看完整改动](https://github.com/OouHzj/Y-Emulator/compare/v1.3.2...v1.4.0)
 
 ### 五机种硬件级精度提升（面向《牧场物语》/《符文工房》等长线作品与同类商业游戏）
 - **PS1**：新增标准 128 KiB 记忆卡协议（SIO0 `0x81` 读/写/GetID + `.mcr` 电池存档导入导出）；独立隔离 1 KiB Scratchpad (`0x1F800000–0x1F8003FF`) 防止覆盖主存低地址；修复 SPU `KOFF (0x18C)` 误触发 `NoteOn` 导致的持续挂音问题。

@@ -304,14 +304,15 @@ final class DiagnosticsSaveHelper {
                    .append(new Date(f.lastModified()).toString()).append("\n");
                 n++;
             }
-            // R1812: 同步备份私有目录 sram 目录下的全部 .sav 电池存档（换机不丢游戏内进度）
+            // 同步备份私有目录 sram 下的全部电池存档（.sav/.srm/.mcr，换机不丢游戏内进度）
             try { host.nativeFlushBattery(); } catch (Throwable ignored) { }
             java.io.File sramDir = new java.io.File(host.activity().getFilesDir(), "sram");
             java.io.File[] sramFiles = sramDir.isDirectory() ? sramDir.listFiles() : null;
             if (sramFiles != null) {
                 byte[] sbuf = new byte[8192];
                 for (java.io.File sf : sramFiles) {
-                    if (sf == null || !sf.isFile() || sf.length() <= 0 || !sf.getName().endsWith(".sav")) continue;
+                    if (sf == null || !sf.isFile() || sf.length() <= 0
+                            || !BackupRestoreHelper.isValidBatteryName(sf.getName())) continue;
                     zos.putNextEntry(new ZipEntry("battery/" + sf.getName()));
                     FileInputStream sfi = new FileInputStream(sf);
                     int sgot;
@@ -323,18 +324,24 @@ final class DiagnosticsSaveHelper {
                     n++;
                 }
             }
-            // R1838: 同步备份自动存档槽与逐游戏配置目录 configs 下的 .cfg 文件
-            java.io.File autoSav = new java.io.File(dir, "slot_auto.sav");
-            if (autoSav.isFile() && autoSav.length() > 0) {
+            // 与 BackupRestoreHelper 共用同一套槽位白名单，同步备份旧版自动槽与全部逐游戏独立自动槽（含缩略图）
+            java.io.File[] saveFiles = dir.isDirectory() ? dir.listFiles() : null;
+            if (saveFiles != null) {
                 byte[] abuf = new byte[8192];
-                zos.putNextEntry(new ZipEntry("saves/slot_auto.sav"));
-                FileInputStream afi = new FileInputStream(autoSav);
-                int agot;
-                while ((agot = afi.read(abuf)) > 0) zos.write(abuf, 0, agot);
-                afi.close();
-                zos.closeEntry();
-                man.append("saves/slot_auto.sav  ").append(autoSav.length()).append(" bytes\n");
-                n++;
+                for (java.io.File af : saveFiles) {
+                    if (af == null || !af.isFile() || af.length() <= 0) continue;
+                    String anm = af.getName();
+                    if (!anm.startsWith("slot_auto")) continue;
+                    if (!BackupRestoreHelper.isValidSlotName(anm)) continue;
+                    zos.putNextEntry(new ZipEntry("saves/" + anm));
+                    FileInputStream afi = new FileInputStream(af);
+                    int agot;
+                    while ((agot = afi.read(abuf)) > 0) zos.write(abuf, 0, agot);
+                    afi.close();
+                    zos.closeEntry();
+                    man.append("saves/").append(anm).append("  ").append(af.length()).append(" bytes\n");
+                    n++;
+                }
             }
             java.io.File cfgDir = new java.io.File(host.activity().getFilesDir(), "configs");
             java.io.File[] cfgFiles = cfgDir.isDirectory() ? cfgDir.listFiles() : null;
@@ -414,7 +421,10 @@ final class DiagnosticsSaveHelper {
                     return;
                 }
                 final String rep = out[0] != null ? out[0] : "";
-                prefs.edit().putBoolean("selfcheck.done", true).apply();
+                // 若首次启动自检与用户快速开游撞车，引擎已自动切为只读保护模式；本次不标记 done，待下次空闲大厅再跑完整自检
+                if (!rep.contains("active-game")) {
+                    prefs.edit().putBoolean("selfcheck.done", true).apply();
+                }
                 act.runOnUiThread(new Runnable() {
                     @Override public void run() {
                         if (bad == 0) {

@@ -6,7 +6,9 @@
 #include <android/native_window_jni.h>
 #include <android/log.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <sys/resource.h>
+#include <time.h>
 #include <unistd.h>
 #include <atomic>
 #include <algorithm>
@@ -147,6 +149,8 @@ std::atomic<int> g_turboHalfPeriod{3}; // R1819/R1844: 连发半周期帧数（5
 uint64_t g_turboFrame = 0;             // 仅在 RenderLoop 单线程递增
 std::atomic<int> g_layout{0};          // 0=上下/并排 1=仅上 2=仅下
 std::atomic<int> g_gbPalette{0};       // R1840: GB 经典四色调色板 0=关 1=绿屏 2=口袋灰 3=琥珀 4=冰蓝
+std::atomic<bool> g_lcdColor{false};   // GBA/GBC 硬件 LCD 液晶校色开关（核内 32K LUT 单源生效）
+std::atomic<int> g_psxScale{1};        // PS1 3D 内部分辨率倍率（1=原生 320x240, 2=高清 640x480）
 std::atomic<int> g_frameSkipMode{0};   // R1840: 跳帧档位 0=关 1=智能自动 2=跳1帧 3=跳2帧
 std::atomic<int> g_touchX{-1}, g_touchY{-1};
 std::atomic<int> g_touching{0};
@@ -191,6 +195,39 @@ int64_t NowMonoUs()
     return std::chrono::duration_cast<std::chrono::microseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
+}
+
+void SleepPreciseUs(int64_t us)
+{
+    if (us <= 0) return;
+    struct timespec req;
+    req.tv_sec = (time_t)(us / 1000000LL);
+    req.tv_nsec = (long)((us % 1000000LL) * 1000LL);
+    struct timespec rem;
+    for (;;) {
+        const int rc = clock_nanosleep(CLOCK_MONOTONIC, 0, &req, &rem);
+        if (rc == 0) break;
+        if (rc == EINTR || (rc < 0 && errno == EINTR)) {
+            req = rem;
+            continue;
+        }
+        break;
+    }
+}
+
+// 必须在持有 g_coreMtx 时调用：统一区分落盘成功/未变更/写入失败/损坏拒覆，避免静默吞错
+yeng::SaveResult FlushBatteryLocked(const char* scene, bool force)
+{
+    if (g_batteryPath.empty()) return yeng::SAVE_UNAVAILABLE;
+    const yeng::SaveResult res = yeng::FlushBatteryFileEx(g_batteryPath, force);
+    if (res == yeng::SAVE_OK) {
+        LOGI("[%s] 电池存档已原子落盘: %s", scene, g_batteryPath.c_str());
+    } else if (res == yeng::SAVE_WRITE_FAILED) {
+        LOGE("[%s] 电池存档写入失败(保留脏标志等待重试): %s", scene, g_batteryPath.c_str());
+    } else if (res == yeng::SAVE_CORRUPT_SOURCE) {
+        LOGE("[%s] 电池存档源文件异常(已拒绝覆盖以保护旧档): %s", scene, g_batteryPath.c_str());
+    }
+    return res;
 }
 
 void StopThreadLocked()
@@ -278,7 +315,8 @@ void BlitFrame(ygl::GlRenderer& gl,
                 g_layoutRes = lay;
             }
             int64_t upUs = 0, drUs = 0, swUs = 0;
-            if (gl.Present(p0, w0, h0, p1, w1, h1, lay, shaderMode, g_gbPalette.load(), upUs, drUs, swUs)) {
+            // GBA/GBC LCD 校色由核心 32K LUT 单源零开销处理（GPU/软件/截图/录屏全一致），此处传 0 防二次叠加
+            if (gl.Present(p0, w0, h0, p1, w1, h1, lay, shaderMode, g_gbPalette.load(), upUs, drUs, swUs, 0)) {
                 g_gpuActive.store(true);
                 hdUploadUs = int(upUs);
                 hdBytes = 2 * ((lay.geom[0].visible && p0 ? w0 * h0 : 0) +
@@ -648,9 +686,7 @@ void RenderLoop()
                     g_batteryTick += 1;
                     if (g_batteryTick >= 300 && !g_batteryPath.empty()) {
                         g_batteryTick = 0;
-                        if (yeng::FlushBatteryFile(g_batteryPath, false)) {
-                            LOGI("电池存档周期原子落盘: %s", g_batteryPath.c_str());
-                        }
+                        FlushBatteryLocked("periodic", false);
                     }
                     if (useAAudio) {
                         audioSr = yeng::SampleRate();
@@ -706,6 +742,7 @@ void RenderLoop()
                         std::lock_guard<std::mutex> lk(g_coreMtx);
                         mode = yeng::RenderSmoothHalfFrame(smoothMid[0], mw0, mh0, smoothMid[1], mw1, mh1);
                     }
+                    bool shouldBlit = false;
                     const uint16_t* p0 = smoothReady[0].data();
                     const uint16_t* p1 = (readyHasS1 && !smoothReady[1].empty()) ? smoothReady[1].data() : nullptr;
                     if (mode == 1 && mw0 == readyW[0] && mh0 == readyH[0] && !smoothMid[0].empty()) {
@@ -714,6 +751,7 @@ void RenderLoop()
                             p1 = smoothMid[1].data();
                         }
                         accPpuMid++;
+                        shouldBlit = true;
                     } else if (mode == 2 && g_fbPrev[0].size() == smoothReady[0].size()) {
                         BlendRgb565Sub1Px(g_fbPrev[0], smoothReady[0], g_fbBlend[0]);
                         p0 = g_fbBlend[0].data();
@@ -722,13 +760,17 @@ void RenderLoop()
                             p1 = g_fbBlend[1].data();
                         }
                         accSub1Px++;
+                        shouldBlit = true;
                     }
                     _simUs = std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - _s0).count();
-                    const auto _b0 = clock::now();
-                    bool okBlit = false;
-                    BlitFrame(gl, p0, readyW[0], readyH[0], p1, readyW[1], readyH[1], readyScrCnt, readyHasS1, &okBlit);
-                    if (okBlit) accPresent++;
-                    _blitUs = std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - _b0).count();
+                    // mode == 0（静态画面或不支持 120Hz PPU 插值的核心）直接跳过奇拍重复上传与绘制
+                    if (shouldBlit) {
+                        const auto _b0 = clock::now();
+                        bool okBlit = false;
+                        BlitFrame(gl, p0, readyW[0], readyH[0], p1, readyW[1], readyH[1], readyScrCnt, readyHasS1, &okBlit);
+                        if (okBlit) accPresent++;
+                        _blitUs = std::chrono::duration_cast<std::chrono::microseconds>(clock::now() - _b0).count();
+                    }
                 }
                 smoothHalf = false;
             }
@@ -798,9 +840,7 @@ void RenderLoop()
                     g_batteryTick += n;
                     if (g_batteryTick >= 300 && !g_batteryPath.empty()) {
                         g_batteryTick = 0;
-                        if (yeng::FlushBatteryFile(g_batteryPath, false)) {
-                            LOGI("电池存档周期原子落盘: %s", g_batteryPath.c_str());
-                        }
+                        FlushBatteryLocked("periodic", false);
                     }
                 }
                 if (useAAudio) {
@@ -869,7 +909,7 @@ void RenderLoop()
         }
 
         if (ps.sleepUs > 0) {
-            std::this_thread::sleep_for(std::chrono::microseconds(ps.sleepUs));
+            SleepPreciseUs(ps.sleepUs);
         }
     }
     gl.Shutdown();
@@ -942,7 +982,7 @@ Java_ou_zz_hsh_YActivity_nativeStart(JNIEnv* env, jclass, jstring romPath)
         hdHistory.reset();
         ndshd::LoadPack("");
         if (!g_batteryPath.empty()) {
-            yeng::FlushBatteryFile(g_batteryPath, false);
+            FlushBatteryLocked("switch", false);
         }
         g_batteryPath.clear();
         g_batteryTick = 0;
@@ -981,6 +1021,10 @@ Java_ou_zz_hsh_YActivity_nativeStart(JNIEnv* env, jclass, jstring romPath)
         std::lock_guard<std::mutex> lk(g_coreMtx);
         rc = yeng::Load(resolvedCore, resolvedPath, err);
         if (rc == 0) {
+            const bool lcdOn = g_lcdColor.load();
+            yeng::SetGbaColorCorrection(lcdOn);
+            yeng::SetGbColorCorrection(lcdOn);
+            yeng::SetPsxGpuScale(g_psxScale.load());
             if (!m3uDiscs.empty()) yeng::SetDiscPlaylist(m3uDiscs, 0);
             loadedCore = yeng::CoreName();
             screenCnt = yeng::ScreenCount();
@@ -1089,9 +1133,7 @@ Java_ou_zz_hsh_YActivity_nativeStop(JNIEnv*, jclass)
     }
     std::lock_guard<std::mutex> lk(g_coreMtx);
     if (!g_batteryPath.empty()) {
-        if (yeng::FlushBatteryFile(g_batteryPath, false)) {
-            LOGI("退出前电池存档已原子落盘: %s", g_batteryPath.c_str());
-        }
+        FlushBatteryLocked("stop", false);
         g_batteryPath.clear();
     }
     ++g_hdRomSession;
@@ -1114,9 +1156,7 @@ Java_ou_zz_hsh_YActivity_nativeSetPaused(JNIEnv*, jclass, jboolean on)
         g_aaudio.Flush();
         std::lock_guard<std::mutex> lk(g_coreMtx);
         if (!g_batteryPath.empty()) {
-            if (yeng::FlushBatteryFile(g_batteryPath, false)) {
-                LOGI("退后台电池存档已原子落盘: %s", g_batteryPath.c_str());
-            }
+            FlushBatteryLocked("pause", false);
         }
     }
     LOGI("paused -> %d", (int)p);
@@ -1126,8 +1166,14 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_ou_zz_hsh_YActivity_nativeFlushBattery(JNIEnv*, jclass)
 {
     std::lock_guard<std::mutex> lk(g_coreMtx);
-    if (g_batteryPath.empty()) return JNI_FALSE;
-    return yeng::FlushBatteryFile(g_batteryPath, true) ? JNI_TRUE : JNI_FALSE;
+    return FlushBatteryLocked("manual", true) == yeng::SAVE_OK ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_ou_zz_hsh_YActivity_nativeFlushBatteryStatus(JNIEnv*, jclass)
+{
+    std::lock_guard<std::mutex> lk(g_coreMtx);
+    return (jint)FlushBatteryLocked("manual-status", true);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -1920,6 +1966,33 @@ Java_ou_zz_hsh_YActivity_nativeSetNds3DScale(JNIEnv*, jclass, jint scale)
     std::lock_guard<std::mutex> lk(g_coreMtx);
     if (yeng::GetNdsHdScale() != scale) hdHistory.reset();
     yeng::SetNdsHdScale((int)scale);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ou_zz_hsh_YActivity_nativeSetLcdColor(JNIEnv*, jclass, jboolean on)
+{
+    const bool enable = (on == JNI_TRUE);
+    g_lcdColor.store(enable);
+    {
+        std::lock_guard<std::mutex> lk(g_coreMtx);
+        yeng::SetGbaColorCorrection(enable);
+        yeng::SetGbColorCorrection(enable);
+    }
+    LOGI("lcdColor -> %d", enable ? 1 : 0);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ou_zz_hsh_YActivity_nativeSetPsxScale(JNIEnv*, jclass, jint scale)
+{
+    int sc = (int)scale;
+    if (sc < 1) sc = 1;
+    if (sc > 2) sc = 2;
+    g_psxScale.store(sc);
+    {
+        std::lock_guard<std::mutex> lk(g_coreMtx);
+        yeng::SetPsxGpuScale(sc);
+    }
+    LOGI("psxScale -> %d", sc);
 }
 
 // R1840: 进阶纯平显示选项（宽高比 / 整数缩放 / GB 四色调色板）与动态智能跳帧
