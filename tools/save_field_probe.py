@@ -45,6 +45,7 @@ CORES = {
     "neogeo": ("neogeo.h", "neogeo.cpp"),
     "psx":   ("psx.h",   "psx.cpp"),
     "ngp":   ("ngp.h",   "ngp.cpp"),
+    "vb":    ("vb.h",    "vb.cpp"),
 }
 
 # 不需要进存档的字段（正则）
@@ -104,7 +105,7 @@ def probe_core(cid, hdr, cpp):
     ALIAS_ALL = {"gba": "GBA", "gb": "GB", "nes": "NES", "md": "MD", "pce": "PCE",
                  "wsc": "WSC", "sfc": "SFC", "n64": "N64Core", "ss": "SS",
                  "sms": "SMS", "msx": "MSX", "zx": "ZX", "cps1": "CPS1",
-                 "cps2": "CPS2", "neogeo": "NeoGeo", "psx": "PSX", "nds": "NDS", "ngp": "NGP"}
+                 "cps2": "CPS2", "neogeo": "NeoGeo", "psx": "PSX", "nds": "NDS", "ngp": "NGP", "vb": "VB"}
     cls_name = ALIAS_ALL.get(cid, cid.upper())
 
     # 存档函数体（★ 必须锚定类名，否则会读到同文件里别的核的存档）

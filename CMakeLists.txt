@@ -98,6 +98,7 @@ set(YCORE_SOURCES
     src/core/dos.cpp
     src/core/c64.cpp
     src/core/ngp.cpp
+    src/core/vb.cpp
     src/core/android_bridge.cpp
     src/core/audio_dsp.cpp
 )
@@ -168,5 +169,12 @@ if(BUILD_TESTING)
     )
     set_tests_properties(sample-ngp-color PROPERTIES
         PASS_REGULAR_EXPRESSION "\"hash\":\"B92AA9479C1B0D1B\""
+    )
+    add_test(
+        NAME sample-vb-stereo
+        COMMAND ycore-cli --core vb --rom "${CMAKE_CURRENT_SOURCE_DIR}/samples/vb-demo.vb" --frames 20 --hash --json
+    )
+    set_tests_properties(sample-vb-stereo PROPERTIES
+        PASS_REGULAR_EXPRESSION "\"hash\":\"B933429EC0BEB083\""
     )
 endif()

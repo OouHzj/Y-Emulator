@@ -14,6 +14,7 @@
 #include "ss.h"       // ★ R573：第十一核（SS / 土星）
 #include "cps1.h"     // ★ R578：第十二核（CPS1 / 街机）
 #include "ngp.h"      // 自研 Neo Geo Pocket / Color 核心
+#include "vb.h"       // 自研 Nintendo Virtual Boy 核心
 #include <string>
 #include <vector>
 
@@ -29,6 +30,7 @@ extern SFC g_sfc;
 extern SS g_ss;
 extern CPS1 g_cps1;
 extern NGP g_ngp;
+extern VB  g_vb;
 
 // NDS 键位掩码（按下 = 位为 1）
 enum : u16 {

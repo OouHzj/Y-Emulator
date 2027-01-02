@@ -56,6 +56,7 @@ const char* MatchCoreByLowerExt(const char* ext)
     if (!std::strcmp(ext, ".pce") || !std::strcmp(ext, ".tg16") || !std::strcmp(ext, ".sgx")) return "pce";
     if (!std::strcmp(ext, ".ws")  || !std::strcmp(ext, ".wsc")) return "wsc";
     if (!std::strcmp(ext, ".ngp") || !std::strcmp(ext, ".ngc")) return "ngp";
+    if (!std::strcmp(ext, ".vb")  || !std::strcmp(ext, ".vboy")) return "vb";
     if (!std::strcmp(ext, ".sfc") || !std::strcmp(ext, ".smc") || !std::strcmp(ext, ".swc") || !std::strcmp(ext, ".fig")) return "sfc";
     if (!std::strcmp(ext, ".n64") || !std::strcmp(ext, ".z64") || !std::strcmp(ext, ".v64")) return "n64";
     if (!std::strcmp(ext, ".com") || !std::strcmp(ext, ".exe") || !std::strcmp(ext, ".bat")) return "dos";
@@ -1643,6 +1644,15 @@ CorePadSpec PadSpecForCore(const char* coreId)
         s.labelStart = "OPTION";
         return s;
     }
+    if (id == "vb") {
+        s.labelA = "A";
+        s.labelB = "B";
+        s.labelX = "RU";
+        s.labelY = "RR";
+        s.labelL = "L";
+        s.labelR = "R";
+        return s;
+    }
     if (id == "dos" || id == "msx" || id == "zx" || id == "c64") {
         s.isMicroComputer = true;
         s.showX = false;
@@ -2147,6 +2157,8 @@ std::vector<RamRegion> RamRegionsForCore(const char* coreId)
         r.push_back({ 0x00000000u, 0x00010000u }); // 64 KB Internal RAM
     } else if (id == "ngp") {
         r.push_back({ 0x00004000u, 0x00003000u }); // 12 KB Main Work RAM
+    } else if (id == "vb") {
+        r.push_back({ 0x05000000u, 0x00010000u }); // 64 KB Work RAM
     } else if (id == "ss") {
         r.push_back({ 0x06000000u, 0x00100000u }); // 1 MB Work RAM High
     } else if (id == "sms") {
@@ -2547,6 +2559,7 @@ CoreVisualTheme CoreVisualForId(const char* coreId)
     if (id == "pce")    return { "PCE",    0xFF4A2018u, 0xFF8A3B28u, 0xFFFB923Cu };
     if (id == "wsc")    return { "WSC",    0xFF3E2A14u, 0xFF78511Fu, 0xFFFACC15u };
     if (id == "ngp")    return { "NGPC",   0xFF0F2E3Bu, 0xFF155E75u, 0xFF22D3EEu };
+    if (id == "vb")     return { "VB",     0xFF3F0A14u, 0xFF7F1D1Du, 0xFFF87171u };
     if (id == "ss")     return { "SATURN", 0xFF1E293Bu, 0xFF334155u, 0xFF38BDF8u };
     if (id == "sms")    return { "SMS",    0xFF172554u, 0xFF1E3A8Au, 0xFFF43F5Eu };
     if (id == "cps1")   return { "CPS1",   0xFF451A03u, 0xFF92400Eu, 0xFFF59E0Bu };

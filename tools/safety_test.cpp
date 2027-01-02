@@ -17,6 +17,7 @@
 #include "core/nds.h"
 #include "core/nds_hw3d.h"
 #include "core/ngp.h"
+#include "core/vb.h"
 #include "core/psx.h"
 #include "core/psx_cd.h"
 #include "core/psx_gpu.h"
@@ -1325,6 +1326,53 @@ void CheckNgpCore(const fs::path& tmpDir)
           gfxAndAudioOk && idOk && expOk && impOk && saveOk && loadOk && rejOk);
 }
 
+void CheckVbCore()
+{
+    const std::string romPath = "samples/vb-demo.vb";
+    if (!fs::exists(romPath)) return;
+
+    auto vb = std::make_unique<VB>();
+    std::string err;
+    const bool loaded = vb->LoadROM(romPath, err);
+    for (int f = 0; f < 10 && loaded; ++f) vb->RunFrame();
+
+    int nonBlack = 0, stereoDiff = 0;
+    for (int i = 0; i < VB::kScreenW * VB::kScreenH; ++i) {
+        if (vb->fb[i] != 0u) ++nonBlack;
+        if (vb->eyeL[i] != vb->eyeR[i]) ++stereoDiff;
+    }
+    const bool gfxAndAudioOk = loaded && nonBlack > 40000 && stereoDiff > 500 && vb->audio.total > 5000;
+
+    // Anaglyph 3D & Grayscale palette modes switch cleanly
+    vb->palMode = VB::PAL_ANAGLYPH;
+    vb->RenderVip();
+    int cyanPx = 0;
+    for (int i = 0; i < VB::kScreenW * VB::kScreenH; ++i) {
+        if ((vb->fb[i] & 0x07FFu) != 0u) ++cyanPx;
+    }
+    vb->palMode = VB::PAL_RED_BLACK;
+    vb->RenderVip();
+
+    // 64 KB SRAM battery save export/import
+    vb->Wr8(0x06000123u, 0x7Cu);
+    std::vector<u8> batt;
+    const bool expOk = vb->ExportBattery(batt) && batt.size() == 65536u && batt[0x0123] == 0x7Cu;
+    vb->sram[0x0123] = 0x00u;
+    const bool impOk = vb->ImportBattery(batt) && vb->Rd8(0x06000123u) == 0x7Cu;
+
+    // SaveState roundtrip + corruption rejection
+    std::vector<u8> st;
+    const bool saveOk = vb->SerializeState(st, true) && !st.empty();
+    const u32 fSnap = vb->frameCount;
+    vb->RunFrame();
+    const bool loadOk = vb->SerializeState(st, false) && (vb->frameCount == fSnap);
+    std::vector<u8> bad(st.size(), 0xA5u);
+    const bool rejOk = !vb->SerializeState(bad, false);
+
+    Check("VB self-developed core (V810, VIP dual-eye stereo/anaglyph, VSU, SRAM, SaveState)",
+          gfxAndAudioOk && cyanPx > 40000 && expOk && impOk && saveOk && loadOk && rejOk);
+}
+
 void CheckAudioDspEdgeCases()
 {
     yaudio::AudioDsp dsp;
@@ -1366,7 +1414,7 @@ int main()
     for (size_t i = 0; i < junk.size(); ++i) junk[i] = (uint8_t)((i * 73u + 19u) & 0xFFu);
     WriteBytes(garbageFile, junk);
 
-    const char* cores[] = { "nds", "gba", "gb", "nes", "md", "sfc", "pce", "wsc", "sms", "msx", "zx", "dos", "n64", "ngp" };
+    const char* cores[] = { "nds", "gba", "gb", "nes", "md", "sfc", "pce", "wsc", "sms", "msx", "zx", "dos", "n64", "ngp", "vb" };
     for (const char* core : cores) {
         std::string err;
         const int rcEmpty = yeng::Load(core, emptyFile.string(), err);
@@ -1518,6 +1566,7 @@ int main()
     CheckPsx2xNdsHdAndRetroHd();
     CheckMdNesCps1Upgrades();
     CheckNgpCore(tmpDir);
+    CheckVbCore();
     CheckAudioDspEdgeCases();
 
     fs::remove_all(tmpDir, ec);
