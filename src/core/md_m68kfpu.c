@@ -1,9 +1,8 @@
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdarg.h>
 #include "m68kcpu.h"
-
-extern void exit(int);
 
 static void fatalerror(const char *format, ...) {
       va_list ap;
