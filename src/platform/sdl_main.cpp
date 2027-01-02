@@ -39,6 +39,13 @@
 #include "core/retro_hd_pack.h"
 #include "core/library.h"
 #include <SDL2/SDL.h>
+#elif __has_include(<SDL.h>)
+#define YCORE_HAVE_SDL2 1
+#include "core/psx_gpu.h"
+#include "core/retro_hd.h"
+#include "core/retro_hd_pack.h"
+#include "core/library.h"
+#include <SDL.h>
 #endif
 
 void LogInit(const char* path) { (void)path; }

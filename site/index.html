@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Y-Emulator — 跨平台 C++20 多机种复古游戏模拟器 · NDS HD 2.0</title>
-  <meta name="description" content="跨平台 C++20 多机种复古游戏模拟器，覆盖 18 个经典平台核与 J2ME、Windows 现代 GDI+ 桌面端、Android 原生端与 NDS HD 2.0 外置 2K 显示层引擎。" />
+  <meta name="description" content="跨平台 C++20 多机种复古游戏模拟器，覆盖 21 个经典平台核与 J2ME、Windows 现代 GDI+ 桌面端、Android 原生端、Linux/macOS SDL2 前端与 NDS HD 2.0 / .yhdp 外置高清引擎。" />
   <meta property="og:title" content="Y-Emulator — Cross-Platform C++20 Multi-Core Retro Emulator" />
-  <meta property="og:description" content="18+ Systems + J2ME · Win64, Android & Linux · NDS HD 2.0 2K Engine · GPL-3.0" />
+  <meta property="og:description" content="21+ Systems + J2ME · Win64, Android, Linux & macOS · NDS HD 2.0 & Retro HD Packs · GPL-3.0" />
   <meta property="og:image" content="media/banner.jpg" />
   <style>
     :root {
@@ -600,7 +600,7 @@
       </a>
       <nav class="nav-links">
         <a href="#hd-showcase" data-i18n="nav_hd">2K 绘本对比</a>
-        <a href="#cores" data-i18n="nav_cores">18+ 核心矩阵</a>
+        <a href="#cores" data-i18n="nav_cores">21+ 核心矩阵</a>
         <a href="#gallery" data-i18n="nav_gallery">双端实拍</a>
         <a href="#benchmarks" data-i18n="nav_bench">真机实测</a>
         <a href="#build" data-i18n="nav_build">编译与下载</a>
@@ -621,14 +621,14 @@
       <div class="container">
         <div class="eyebrow">
           <span class="dot-pulse"></span>
-          <span data-i18n="hero_badge">v1.4.0 · GPL-3.0 开源发布</span>
+          <span data-i18n="hero_badge">v1.5.0 · GPL-3.0 开源发布</span>
         </div>
         <h1 data-i18n="hero_title">跨平台 C++20 多机种复古游戏模拟器</h1>
         <p class="lead" data-i18n="hero_lead">
-          统一 C++20 多核心引擎，原生覆盖 Windows 现代桌面游戏库、Android 移动端、Linux/macOS CLI 与 NDS HD 2.0 外置 2K 显示层管线，并如实署名所集成的开源组件。此版本不会是最终版，会缓慢持续更新。
+          统一 C++20 多核心引擎（21 经典平台 + J2ME），原生覆盖 Windows 现代桌面游戏库、Android 移动端、Linux/macOS SDL2 与 CLI、NDS HD 2.0 与跨平台 .yhdp 复古高清材质包，并如实署名所集成的开源组件。此版本不会是最终版，会缓慢持续更新。
         </p>
         <div class="hero-cta">
-          <a class="pill-btn primary btn-lg" href="https://github.com/OouHzj/Y-Emulator/releases" target="_blank" rel="noopener" data-i18n="cta_download">下载 v1.4.0 发行版</a>
+          <a class="pill-btn primary btn-lg" href="https://github.com/OouHzj/Y-Emulator/releases" target="_blank" rel="noopener" data-i18n="cta_download">下载 v1.5.0 发行版</a>
           <a class="pill-btn btn-lg" href="#hd-showcase" data-i18n="cta_compare">体验 2K 绘本滑块对比 ↓</a>
           <a class="pill-btn btn-lg" href="https://github.com/OouHzj/Y-Emulator" target="_blank" rel="noopener" data-i18n="cta_source">浏览开源代码</a>
         </div>
@@ -639,7 +639,7 @@
 
         <div class="stats-grid">
           <div class="stat-card">
-            <div class="stat-num">18 + 1</div>
+            <div class="stat-num">21 + 1</div>
             <div class="stat-label" data-i18n="stat_cores">经典平台核心 + J2ME</div>
           </div>
           <div class="stat-card">
@@ -647,8 +647,8 @@
             <div class="stat-label" data-i18n="stat_deps">统一跨平台核心架构</div>
           </div>
           <div class="stat-card">
-            <div class="stat-num">17 + 73</div>
-            <div class="stat-label" data-i18n="stat_gates">内置样例与回归检查</div>
+            <div class="stat-num">22 + 138</div>
+            <div class="stat-label" data-i18n="stat_gates">内置夹具与安全回归</div>
           </div>
           <div class="stat-card">
             <div class="stat-num">59.9 FPS</div>
@@ -694,18 +694,18 @@
       </div>
     </section>
 
-    <!-- 18+ Cores Matrix -->
+    <!-- 21+ Cores Matrix -->
     <section id="cores">
       <div class="container">
         <div class="sec-head">
           <span class="sec-tag">UNIFIED C++20 ARCHITECTURE</span>
-          <h2 data-i18n="cores_title">18 个经典平台核 + J2ME · 透明的工程状态矩阵</h2>
+          <h2 data-i18n="cores_title">21 个经典平台核 + J2ME · 透明的工程状态矩阵</h2>
           <p data-i18n="cores_sub">清晰标注各核心成熟度定位、第三方开源组件集成（Musashi / Nuked-OPM / SoftFloat）与干净克隆可复现测试范围；测试夹具通过不等于商业游戏全面兼容。</p>
         </div>
 
         <div class="filter-bar" id="coreFilter">
-          <button class="scene-tab active" data-cat="all" data-i18n="cat_all">全部 (19)</button>
-          <button class="scene-tab" data-cat="handheld" data-i18n="cat_handheld">掌机 (4)</button>
+          <button class="scene-tab active" data-cat="all" data-i18n="cat_all">全部 (22)</button>
+          <button class="scene-tab" data-cat="handheld" data-i18n="cat_handheld">掌机 (7)</button>
           <button class="scene-tab" data-cat="console" data-i18n="cat_console">家用机 (8)</button>
           <button class="scene-tab" data-cat="arcade" data-i18n="cat_arcade">街机 (3)</button>
           <button class="scene-tab" data-cat="micro" data-i18n="cat_micro">微机 &amp; JVM (4)</button>
@@ -861,7 +861,7 @@ python tools/build.py
         <a href="https://github.com/OouHzj/Y-Emulator/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
       </div>
       <p data-i18n="footer_legal">Y-Emulator 基于 GPL-3.0 协议开源（集成的 Musashi / Nuked-OPM / SoftFloat 详见 THIRD_PARTY_NOTICES.md），不含任何商业游戏 ROM、官方 BIOS 或受第三方版权保护的素材。此版本不会是最终版，会缓慢持续更新。</p>
-      <p style="margin-top:6px;opacity:.75;">© 2026 OouHzj · Built with C++20</p>
+      <p style="margin-top:6px;opacity:.75;">© 2026–2027 OouHzj · Built with C++20</p>
     </div>
   </footer>
 
@@ -874,15 +874,18 @@ python tools/build.py
       { cat: "handheld", tier: "flagship", name: "Nintendo DS (NDS)", cn: "ARM9/ARM7 双核、双 2D 引擎、软光栅 3D 子集、SPU 16 通道与 NDS HD 2.0 2K 显示层引擎。", en: "Dual ARM9/ARM7, dual 2D engines, software 3D subset, 16-ch SPU & NDS HD 2.0 2K engine.", meta: "Fixture: samples/nds-2d.nds · HD 6-suite" },
       { cat: "handheld", tier: "flagship", name: "Game Boy Advance (GBA)", cn: "ARM7TDMI、HLE BIOS、Mode 0–5 全模式、4 通道 DMA 与 DirectSound A/B 立体声。", en: "ARM7TDMI, HLE BIOS, Modes 0–5, 4-ch DMA & DirectSound A/B stereo audio.", meta: "Fixture: gba/hmds-demo.gba" },
       { cat: "handheld", tier: "playable", name: "Game Boy / Color (GB/GBC)", cn: "LR35902、MBC1/3/5、四模式 STAT 中断、4 通道 PSG 与经典四色调色板。", en: "LR35902, MBC1/3/5, 4-mode STAT IRQ, 4-ch PSG & classic 4-shade palettes.", meta: "Fixture: gba/hmds-gbtest.gb" },
-      { cat: "handheld", tier: "playable", name: "WonderSwan / Color (WSC)", cn: "NEC V30MZ、纵横屏自适应、波形/扫频/语音/噪声音源与 256KB SRAM。", en: "NEC V30MZ, orientation switch, sweep/voice/noise audio & 256KB SRAM.", meta: "Fixture: gba/hmds-wscdemo.wsc" },
+      { cat: "handheld", tier: "playable", name: "WonderSwan / Color (WSC)", cn: "NEC V30MZ、纵横屏自适应、4096 色查表渲染、波形/扫频/语音/噪声音源与 256KB SRAM。", en: "NEC V30MZ, orientation switch, 4096-color LUT renderer, sweep/voice/noise audio & 256KB SRAM.", meta: "Fixture: gba/hmds-wscdemo.wsc" },
+      { cat: "handheld", tier: "playable", name: "Neo Geo Pocket / Color (NGPC)", cn: "100% 自研 TLCS-900H（含 microDMA/块指令）+ Z80、K1GE/K2GE 160×152 与 T6W28 立体声（自制实测，不承诺商业游戏）。", en: "100% original TLCS-900H (microDMA & block ops) + Z80, K1GE/K2GE 160×152 & T6W28 stereo (homebrew verified).", meta: "Fixture: ngp-demo.ngc · Nocturne Demo" },
+      { cat: "handheld", tier: "playable", name: "Virtual Boy (VB)", cn: "100% 自研 NEC V810（含位串指令）、VIP 384×224 双目立体（全平台红黑/红青 3D/灰度切换）与 VSU 6 声道（自制实测）。", en: "100% original NEC V810 (bit-string ops), VIP 384×224 stereo (Red-Black / Red-Cyan 3D / Grayscale) & 6-ch VSU.", meta: "Fixture: vb-demo.vb · 3 VB Homebrews" },
+      { cat: "handheld", tier: "playable", name: "PlayStation Portable (PSP)", cn: "100% 自研 MIPS32r2 + 128 寄存器 VFPU、GE Swizzle 纹理/Alpha/块拷贝与 HLE 多线程调度（仅覆盖未加密自制）。", en: "100% original MIPS32r2 + 128-reg VFPU, GE swizzled textures/alpha/block-copy & HLE threads (unencrypted homebrew).", meta: "Fixture: psp-demo.pbp · PSPalatro" },
       { cat: "console", tier: "flagship", name: "Super Nintendo (SNES / SFC)", cn: "65816、BG Mode 0–7 仿射、GDMA/HDMA 与 SPC700 + S-DSP 音源（协处理器未实现）。", en: "65816, BG Modes 0–7 affine, GDMA/HDMA & SPC700 + S-DSP audio (no coprocessors).", meta: "Fixture + --selfcheck (PPU/HDMA/SPC700)" },
-      { cat: "console", tier: "playable", name: "NES / Famicom", cn: "6502 CPU、逐扫描线 PPU、5 通道 APU 与 Mapper 0/1/2/3/4 (MMC3)。", en: "6502 CPU, scanline PPU, 5-ch APU & Mappers 0/1/2/3/4 (MMC3).", meta: "Fixture: gba/hmds-nesdemo.nes" },
-      { cat: "console", tier: "playable", name: "Mega Drive / Genesis (MD)", cn: "Musashi v4.60 (MIT) 68000 + Z80、VDP 卷轴与精灵、YM2612 FM + SN76489 PSG。", en: "Musashi v4.60 (MIT) 68000 + Z80, VDP sprites/scroll, YM2612 FM + PSG audio.", meta: "Musashi 68K · Fixture: hmds-mddemo.bin" },
-      { cat: "console", tier: "playable", name: "PlayStation (PS1)", cn: "MIPS R3000A、GTE 几何协处理器、GPU 与 SPU 24 通道 ADPCM + 混响（功能验证级）。", en: "MIPS R3000A, GTE geometry engine, GPU & 24-ch ADPCM SPU (functional stage).", meta: "Built-in hardware unit checks (no ISO)" },
+      { cat: "console", tier: "playable", name: "NES / Famicom", cn: "6502 CPU、逐扫描线 PPU、5 通道 APU 与 Mapper 0/1/2/3/4/7/9/10/11/66/69。", en: "6502 CPU, scanline PPU, 5-ch APU & Mappers 0/1/2/3/4/7/9/10/11/66/69.", meta: "Fixture: gba/hmds-nesdemo.nes" },
+      { cat: "console", tier: "playable", name: "Mega Drive / Genesis (MD)", cn: "Musashi v4.60 (MIT) 68000 + Z80、VDP（含 2-cell 列滚动/窗口/SH-HL/H-Int）、YM2612 FM + PSG。", en: "Musashi v4.60 (MIT) 68000 + Z80, VDP (2-cell vscroll/window/SH-HL/H-Int), YM2612 FM + PSG.", meta: "Musashi 68K · Fixture: hmds-mddemo.bin" },
+      { cat: "console", tier: "playable", name: "PlayStation (PS1)", cn: "MIPS R3000A、GTE、真 2× 3D GPU、XA-ADPCM/CD-DA、MDEC 硬件视频解码、DualShock 与 24 通道 SPU。", en: "MIPS R3000A, GTE, true 2× 3D GPU, XA-ADPCM/CD-DA, MDEC decoder, DualShock & 24-ch SPU.", meta: "Hardware unit checks + safety-test (no ISO)" },
       { cat: "console", tier: "playable", name: "PC Engine (PCE)", cn: "HuC6280 CPU、VDC 图形管线与 6 通道波形音频（HuCard 基础验证）。", en: "HuC6280 CPU, VDC graphics pipeline & 6-channel wavetable sound (HuCard).", meta: "Fixture: gba/hmds-pcedemo.bin" },
       { cat: "console", tier: "playable", name: "Master System (SMS)", cn: "Z80 CPU、VDP Mode 4 图层渲染与 PSG 音频输出。", en: "Z80 CPU, VDP Mode 4 renderer & PSG audio synthesis.", meta: "Fixture: gba/hmds-sms-draw.sms" },
       { cat: "console", tier: "exp", name: "Sega Saturn (SS)", cn: "SH-2、SCU DMA、VDP1/VDP2 与 SCSP 最小通路（实验级，不承诺商业游戏）。", en: "SH-2, SCU DMA, VDP1/VDP2 & minimal SCSP (experimental, demo-level).", meta: "Fixture: samples/ss-demo.bin" },
-      { cat: "console", tier: "exp", name: "Nintendo 64 (N64)", cn: "MIPS III CPU 解释执行与基础帧缓冲演示（实验级，不承诺商业卡带）。", en: "MIPS III CPU interpreter & demo framebuffer pipeline (experimental).", meta: "Fixture + --selfcheck (41 MIPS III)" },
+      { cat: "console", tier: "exp", name: "Nintendo 64 (N64)", cn: "MIPS III CPU 解释执行与 RDP 16 位 Z-Buffer / Gouraud / Scissor 3D 演示管线（实验级）。", en: "MIPS III CPU interpreter & RDP 16-bit Z-Buffer / Gouraud / Scissor 3D pipeline (experimental).", meta: "Fixture + --selfcheck (41) + safety-test" },
       { cat: "arcade", tier: "playable", name: "Capcom CPS1", cn: "Musashi v4.60 68000 + Z80、卷轴与精灵合成、Nuked-OPM (LGPL-2.1+) YM2151 + OKI。", en: "Musashi 68000 + Z80, scroll/sprites, Nuked-OPM (LGPL-2.1+) YM2151 + OKI.", meta: "Musashi + Nuked-OPM · cps1-demo.bin" },
       { cat: "arcade", tier: "exp", name: "Capcom CPS2", cn: "Musashi v4.60 68000 + Z80、QSound DSP 演示管线（实验级，不含解密密钥）。", en: "Musashi 68000 + Z80 & QSound DSP demo pipeline (experimental, no keys).", meta: "Musashi 68K · samples/cps2-demo.bin" },
       { cat: "arcade", tier: "exp", name: "SNK NeoGeo", cn: "Musashi v4.60 68000 + Z80、YM2610 音频与基础精灵管线（实验级，不含官方 BIOS）。", en: "Musashi 68000 + Z80, YM2610 audio & sprite demo pipeline (no BIOS).", meta: "Musashi 68K · samples/neogeo-demo.p1" },
@@ -894,19 +897,19 @@ python tools/build.py
 
     const I18N = {
       zh: {
-        nav_hd: "2K 绘本对比", nav_cores: "18+ 核心矩阵", nav_gallery: "双端实拍", nav_bench: "性能参考", nav_build: "编译与测试",
-        hero_badge: "v1.4.0 · GPL-3.0 开源发布",
+        nav_hd: "2K 绘本对比", nav_cores: "21+ 核心矩阵", nav_gallery: "双端实拍", nav_bench: "性能参考", nav_build: "编译与测试",
+        hero_badge: "v1.5.0 · GPL-3.0 开源发布",
         hero_title: "跨平台 C++20 多机种复古游戏模拟器",
-        hero_lead: "统一 C++20 多核心引擎，原生覆盖 Windows 现代桌面游戏库、Android 移动端、Linux/macOS SDL2 与 CLI、PS1 真 2× 3D、GBA/GBC 硬件校色与 NDS HD 2.0 外置 2K 管线，并如实署名所集成的开源组件。此版本不会是最终版，会缓慢持续更新。",
-        cta_download: "下载 v1.4.0 发行版", cta_compare: "体验 2K 绘本滑块对比 ↓", cta_source: "浏览开源代码",
-        stat_cores: "经典平台核心 + J2ME", stat_deps: "统一跨平台核心架构", stat_gates: "内置样例与回归检查", stat_mobile: "vivo 真机 4× 1K 实测",
+        hero_lead: "统一 C++20 多核心引擎（21 经典平台 + J2ME），原生覆盖 Windows 现代桌面游戏库、Android 移动端、Linux/macOS SDL2 与 CLI、自研 NGPC/VB/PSP 核心、跨平台 .yhdp 复古高清包、纯局域网存档同步与 NDS HD 2.0 2K 管线，并如实署名所集成的开源组件。此版本不会是最终版，会缓慢持续更新。",
+        cta_download: "下载 v1.5.0 发行版", cta_compare: "体验 2K 绘本滑块对比 ↓", cta_source: "浏览开源代码",
+        stat_cores: "经典平台核心 + J2ME", stat_deps: "统一跨平台核心架构", stat_gates: "内置夹具与安全回归", stat_mobile: "vivo 真机 4× 1K 实测",
         hd_title: "左右拖动，实时感受 2K 显示层无损替换",
         hd_sub: "显示层零侵入架构：全图层识别 BG0–3 扩调 256 色与 OAM 精灵，原始 ROM、原生 VRAM 与即时存档保持逐字节一致。",
         sc_tent: "忘忧谷彩绘大帐篷", sc_bag: "手绘 2K 背包农具与农舍", sc_farm: "正午南侧农田与栅栏", sc_road: "忘忧谷石板村道与路灯",
         badge_before: "原生底图 (无图集)", badge_after: "NDS HD 2.0 · 6× 2K 图集",
-        cores_title: "18 个经典平台核 + J2ME · 透明的工程状态矩阵",
+        cores_title: "21 个经典平台核 + J2ME · 透明的工程状态矩阵",
         cores_sub: "清晰标注各核心成熟度定位、第三方开源组件集成（Musashi / Nuked-OPM / SoftFloat）与干净克隆可复现测试范围；测试夹具通过不等于商业游戏全面兼容。",
-        cat_all: "全部 (19)", cat_handheld: "掌机 (4)", cat_console: "家用机 (8)", cat_arcade: "街机 (3)", cat_micro: "微机 & JVM (4)",
+        cat_all: "全部 (22)", cat_handheld: "掌机 (7)", cat_console: "家用机 (8)", cat_arcade: "街机 (3)", cat_micro: "微机 & JVM (4)",
         gal_title: "Win64 现代桌面库 & Android 真机实拍",
         gal_sub: "点击任意画面可放大查看细节。桌面与移动端外壳均不依赖外部重型 UI 框架，统一暗色翡翠青视觉。",
         g1_t: "Win64 现代 GDI+ 游戏库", g1_d: "原路径导入、瞬时搜索、收藏与标签、只读 2K 图集探测与 Hero 徽章。",
@@ -926,19 +929,19 @@ python tools/build.py
         slider_hint: "支持鼠标拖拽、手机触控滑动或左右方向键微调对比位置"
       },
       en: {
-        nav_hd: "2K Compare", nav_cores: "18+ Cores", nav_gallery: "Gallery", nav_bench: "Benchmarks", nav_build: "Build & Test",
-        hero_badge: "v1.4.0 · Open Source under GPL-3.0",
+        nav_hd: "2K Compare", nav_cores: "21+ Cores", nav_gallery: "Gallery", nav_bench: "Benchmarks", nav_build: "Build & Test",
+        hero_badge: "v1.5.0 · Open Source under GPL-3.0",
         hero_title: "Cross-Platform C++20 Multi-System Retro Emulator",
-        hero_lead: "Unified C++20 multi-core engine powering a modern Win64 desktop library, native Android app, Linux/macOS SDL2 & CLI, PS1 true 2× 3D, GBA/GBC LCD color correction, and the NDS HD 2.0 2K display-layer pipeline — with full third-party attribution. This release is not final; steady updates will continue.",
-        cta_download: "Download v1.4.0 Releases", cta_compare: "Try Interactive 2K Slider ↓", cta_source: "Browse Source Code",
-        stat_cores: "Classic Systems + J2ME", stat_deps: "Unified C++20 Architecture", stat_gates: "Fixtures & Regression Checks", stat_mobile: "vivo Real-Device 4× 1K",
+        hero_lead: "Unified C++20 multi-core engine (21 systems + J2ME) powering a modern Win64 library, native Android app, Linux/macOS SDL2 & CLI, original NGPC/VB/PSP cores, cross-platform .yhdp Retro HD packs, pure-LAN save sync, and the NDS HD 2.0 2K pipeline — with full third-party attribution. This release is not final; steady updates will continue.",
+        cta_download: "Download v1.5.0 Releases", cta_compare: "Try Interactive 2K Slider ↓", cta_source: "Browse Source Code",
+        stat_cores: "Classic Systems + J2ME", stat_deps: "Unified C++20 Architecture", stat_gates: "Fixtures & Safety Checks", stat_mobile: "vivo Real-Device 4× 1K",
         hd_title: "Drag to Compare Native vs. NDS HD 2.0 2K Pack",
         hd_sub: "Non-invasive display-layer replacement supporting 256-color extended BG layers and OAM sprites while keeping ROMs, native VRAM, and save states bit-identical.",
         sc_tent: "Valley Circus Tent", sc_bag: "Hand-Painted Bag Tools & Farm", sc_farm: "Noon South Farm & Fence", sc_road: "Valley Stone Avenue & Lamps",
         badge_before: "Native Base (No Atlas)", badge_after: "NDS HD 2.0 · 6× 2K Atlas",
-        cores_title: "18 Classic Systems + J2ME · Transparent Core Matrix",
+        cores_title: "21 Classic Systems + J2ME · Transparent Core Matrix",
         cores_sub: "Clearly documents maturity levels, integrated third-party libraries (Musashi, Nuked-OPM, SoftFloat), and clean-clone reproducible checks. Passing minimal fixtures does not imply full commercial game compatibility.",
-        cat_all: "All (19)", cat_handheld: "Handheld (4)", cat_console: "Console (8)", cat_arcade: "Arcade (3)", cat_micro: "Micro & JVM (4)",
+        cat_all: "All (22)", cat_handheld: "Handheld (7)", cat_console: "Console (8)", cat_arcade: "Arcade (3)", cat_micro: "Micro & JVM (4)",
         gal_title: "Win64 Desktop Library & Android Real-Device Captures",
         gal_sub: "Click any capture to inspect full resolution. Lightweight native frontends on both platforms with unified dark-emerald styling.",
         g1_t: "Win64 Modern GDI+ Library", g1_d: "In-place multi-ROM import, instant search, favorites & tags, read-only 2K atlas probe.",

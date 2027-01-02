@@ -6,20 +6,50 @@
 
 ---
 
-## [Unreleased] — 非 NDS/GBA 核心全面优化 + 三个全新自研核心（NGPC / Virtual Boy / PSP）
+## [1.5.0] — 2027-01-03（三个全新自研核深度强化与真实开源自制实测 · 跨平台高清材质包 · 局域网存档同步 · 5 路含 macOS CI）
 
-### 非 NDS/GBA 既有核心适配与性能优化
-- **CPS1**：新增 YM2151 / OKI 静音 O(1) 快路径与 256 项亮度查找表（消除每帧 9,216 次整数除法）、8px 瓦片跨度零块跳过；`samples/cps1-demo.bin` 300 帧实测 `4.264 ms` → **`0.195 ms`（5,116 FPS，提速 21.8×）**。
-- **Mega Drive (MD)**：升级 8px 瓦片跨度 + 每行 64 色 CRAM 查找表；真机 ROM 路径补齐 80 字节 2-cell 垂直列滚动（静态高 40 字节扩展消除 `vsram[40]` 越界 UB）、零滚动窗口平面、先到先得精灵优先级 + `X==0` 硬件遮罩、Shadow/Highlight 与 H-Interrupt Level 4 IRQ；`gba/hmds-mddemo.bin` 600 帧实测 `0.927 ms` → **`0.300 ms`（3,328 FPS，提速 3.09×）**。
+> 🌱 [下载 Windows x64 绿色版与 Android 通用正式版](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.5.0) · [查看完整改动](https://github.com/OouHzj/Y-Emulator/compare/v1.4.0...v1.5.0)
+
+### 三个全新 100% 自研核心（全栈接入并完成真实外部开源自制程序实测）
+- **Sony PlayStation Portable（`psp` · `.elf` / `.prx` / `.pbp` / `.iso` / `.cso`）**：
+  - 自研 MIPS32r2 Allegrex CPU + COP1 FPU + **完整 128 寄存器 VFPU 矢量单元**（`VPFXS/T/D`、标量/矢量/四元/矩阵加载存储、点积/叉积/矩阵乘/变换与分支）；
+  - 原生 ELF32/PRX 重定位、`.rodata.sceModuleInfo` `$gp` 初始化与 `.lib.stub` NID 自动链接，PBP / ISO9660 / CSO 透明装载；
+  - 升级 GE `480×272` 光栅器：支持**硬件纹理映射、CLUT4/8 调色板、16×8 Swizzle 反交错、Alpha 混合、12.4 定点屏幕偏移 (`0x4C/0x4D`)、硬件块拷贝 (`TRXSBP/TRXDBP/TRXKICK`) 与流式 Stall 地址队列 (`sceGeListUpdateStallAddr`)**；
+  - 新增 **HLE 协作多线程调度器**（最多 16 线程、信号量、事件标志、回调、阻塞音频让权与线程返回自动退出桩）、`SysMem` 内存查询与沙箱只读 `IoFileMgrForUser` 同目录资源读取、`sceRtc` / `scePower` / `Stdio` / `Kernel_Library` / `UtilsForUser` 完整常用桩与稀疏 4 KB 页压缩即时存档；
+  - 配套开源 PBP 夹具 [`samples/psp-demo.pbp`](samples/psp-demo.pbp)（`0.641 ms` / `1,560 FPS`）；本地使用开源 PSPSDK C 自制程序 **PSPalatro**（`v1.1.6`）实测成功启动 `crt0`、读取 `settings.ini`、并发 6 线程、执行 71 组 GE 显示列表并清晰渲染 Swizzled RGBA4444 彩色文字。
+- **Neo Geo Pocket / Color（`ngp` · `.ngp` / `.ngc`）**：
+  - 自研 Toshiba TLCS-900H 32/16/8 位 CPU + 复用自研 Z80 + K1GE/K2GE `160×152` 4096 色逐扫描线 PPU + T6W28 立体声 PSG + Flash 电池存档；
+  - 补齐 **4 通道 microDMA**（`LDC` 控制寄存器、VBlank/HBlank/Timer0–3 自动触发并纳入 `NGP2` 确定性存档）、块传送/块比较（`LDI/LDIR/LDD/LDDR/CPI/CPIR/CPD/CPDR`）、`DAA`、`BS1F/BS1B`、`MIRR`、`MUL/DIV` 与完整 `0x80–0xCF` 目标内存位/进位指令；
+  - 修复 TLCS-900H 扩展寄存器 `$E0..$FF` 4 字节步距映射与真实 NGPC BIOS RAM 中断向量槽位（INT4 VBlank `$6FCC`）；配套 [`samples/ngp-demo.ngc`](samples/ngp-demo.ngc)（`0.425 ms` / `2,354 FPS`），并在本地使用开源 2 MB RPG 自制程序 **Guardians of the Nocturne** 实测成功渲染全彩标题画面。
+- **Nintendo Virtual Boy（`vb` · `.vb` / `.vboy`）**：
+  - 自研 NEC V810 32-bit RISC CPU（含 **Format `0x1F` 全部位串指令** `MOVBSU` / `SCH0/1BSU/D` / `ORBSU` / `ANDBSU` / `XORBSU` 等）、VIP `384×224` 双目立体引擎（补齐 **`$00078000–$0007FFFF` 线性 2048 字符 CHR RAM 镜像窗**、`DPSTTS/XPSTTS` 状态同步与外部硬件中断 `PSW.EP` 修复）、VSU 6 声道立体声音频与 64 KB 电池 SRAM；
+  - **全平台 3D 配色实时切换**（经典红黑 / 红青 3D 立体眼镜 / 灰度）：覆盖 Win64（`Ctrl+V`）、Linux/macOS SDL2（`--vb-palette 0|1|2` / `F6`）与 Android（显示选项三选一胶囊与持久化）；
+  - 配套 [`samples/vb-demo.vb`](samples/vb-demo.vb)（`1.437 ms` / `696 FPS`），并在本地通过开源 VB 自制程序 **VUE Snake**、**BLOX**、**Red Square** 实测出图。
+- *诚实边界说明*：上述三个新增核心已在内置开源夹具、自动化安全/契约测试及多款外部开源自制程序中完成实测闭环，但**尚未对商业加密游戏做广泛兼容性承诺**（PSP 核心仅支持未加密自制 ELF/PBP/BOOT.BIN）。
+
+### 非 NDS/GBA 既有核心深度强化与性能优化
+- **PS1 影音与外设深度补全**（严守 `struct Psx/Cd/Spu` 零改动，精确保持 **`2,775,704` B** 即时存档兼容）：
+  - CD-ROM 新增 `GetlocL (0x10)`、`GetlocP (0x11)`、`Setfilter (0x0D)`、`Mute/Demute (0x0B/0x0C)`、`ReadTOC (0x1E)`、`ReadN/ReadS` 连续流式预取、**XA-ADPCM** Mode 2 Form 2 解码重采样（37.8/18.9 kHz → 44.1 kHz）及 **CD-DA 音轨流播放**，并自动混入 SPU；
+  - 新增 **MDEC 硬件宏块视频解码器**（`0x1F801820/0x1F801824` + DMA0/DMA1、ZigZag + 8×8 二维 IDCT + YCbCr→RGB555/RGB888）与 **DualShock 模拟手柄协议（`0x73` 9 字节摇杆包，`0x43/0x44` 配置模式）**（默认保持 `0x41` 数字手柄向后兼容）。
+- **N64 3D 深度渲染扩展**（文件静态硬件状态扩展，精确保持 **`4,194,580` B** 即时存档兼容）：新增 RDP `SET_Z_IMAGE`、`SET_OTHER_MODES`（`Z_CMP/Z_UPD`）、`SET_SCISSOR`、`SET_TEX_IMAGE`、`SET_FOG_COLOR`、`SET_ENV_COLOR`、`SET_TILE/LOAD_TLUT` 与带 16 位 Z-Buffer 深度测试、Gouraud 插值、纹理采样与硬件裁剪的 `0xD2` 3D 三角形光栅器。
+- **CPS1**：新增 YM2151 / OKI 静音 O(1) 快路径与 256 项亮度查找表、8px 瓦片跨度零块跳过；`samples/cps1-demo.bin` 300 帧实测 `4.264 ms` → **`0.195 ms`（5,116 FPS，提速 21.8×）**。
+- **Mega Drive (MD)**：升级 8px 瓦片跨度 + 每行 64 色 CRAM 查找表；真机 ROM 路径补齐 80 字节 2-cell 垂直列滚动（消除 `vsram[40]` 越界 UB）、零滚动窗口平面、先到先得精灵优先级 + `X==0` 硬件遮罩、Shadow/Highlight 与 H-Interrupt Level 4 IRQ；`gba/hmds-mddemo.bin` 600 帧实测 `0.927 ms` → **`0.300 ms`（3,328 FPS，提速 3.09×）**。
 - **NES**：新增 5 组经典商业卡带 Mapper——**Mapper 7 (AxROM)**、**Mapper 9/10 (MMC2/MMC4 含 FD/FE 锁存)**、**Mapper 11 (Color Dreams)**、**Mapper 66 (GxROM)** 与 **Mapper 69 (Sunsoft FME-7 + 16-bit CPU 周期 IRQ)**，并优化 2C02 精灵行预取与 2A03 查表。
 - **PCE / WSC / SMS(GG) / CPS2**：全面切换至查找表与 8px 瓦片跨度渲染 + 精灵 SAT 帧级预扫描；实测帧率提升：**PCE** `0.432 → 0.364 ms`（+18.8%）、**WSC** `0.211 → 0.176 ms`（+19.5%）、**SMS** `0.163 → 0.064 ms`（2.55×）、**CPS2** `0.590 → 0.221 ms`（2.67×）。
-- **PS1 CD-ROM**：在不改动 `struct Cd`（保持 `2,775,704` B 即时存档兼容）的前提下，新增 `GetlocL (0x10)`、`GetlocP (0x11)`、`Setfilter (0x0D)`、`Mute/Demute (0x0B/0x0C)`、`ReadTOC (0x1E)` 与 `ReadN/ReadS` 多扇区连续流式 INT1 预取。
 
-### 三个全新 100% 自研核心（Win64 / Linux SDL2 / CLI / Android 全栈接入）
-- **Neo Geo Pocket / Color（`ngp` · `.ngp` / `.ngc`）**：自研 Toshiba TLCS-900H 32/16/8 位 CPU、复用自研 Z80 副处理器、K1GE/K2GE `160×152` 4096 色逐扫描线 PPU（双滚动平面 + 64 链式精灵 + 窗口裁切）、T6W28 独立左右音量 PSG + 8-bit 立体声 DAC、卡带 Flash 状态机与电池存档、确定性即时存档；配套开源汇编夹具 [`samples/ngp-demo.ngc`](samples/ngp-demo.ngc)（实测 `0.425 ms` / `2,354 FPS`）。
-- **Nintendo Virtual Boy（`vb` · `.vb` / `.vboy`）**：自研 NEC V810 32-bit RISC CPU（Format I–VII + COP FPU-S + 异常/定时器）、VIP `384×224` 双目立体引擎（2048 字符 / 14 BG 图 / 32 世界 Normal·H-Bias·Affine·OBJ + 1024 精灵 + 视差 + 经典红黑 / 红青 3D / 灰度三配色）、VSU 6 声道立体声音频、64 KB 电池 SRAM 与即时存档；配套开源汇编夹具 [`samples/vb-demo.vb`](samples/vb-demo.vb)（实测 `1.437 ms` / `696 FPS`）。
-- **Sony PlayStation Portable（`psp` · `.elf` / `.prx` / `.pbp` / `.iso` / `.cso`）**：自研 MIPS32r2 Allegrex CPU + COP1 单精度 FPU、原生 ELF32/PRX 重定位与 `.lib.stub` NID 自动链接器、PBP (`PARAM.SFO`+`DATA.PSP`) / ISO9660 / CSO 透明加载、GE `480×272` 显示列表光栅器（2 MiB EDRAM、ClearMode、2D 透传与 3D MVP 变换、Gouraud 三角形与精灵）、核心 HLE（`sceDisplay / sceGe_user / sceCtrl / sceAudio / ThreadMan / SysMem / IoFileMgr`）及稀疏 4 KB 页压缩即时存档；配套开源 PBP 夹具 [`samples/psp-demo.pbp`](samples/psp-demo.pbp)（实测 `0.641 ms` / `1,560 FPS`）。
-- *诚实边界说明*：上述三个新增核心当前已在仓库内开源自制夹具与自动化安全/契约测试中完成闭环验证，尚未面向商业游戏做广泛兼容性声明（PSP 核心仅支持未加密自制 ELF/PBP/BOOT.BIN）。
+### 跨平台无侵入复古高清材质替换（`.yhdp`）与独立工具链
+- 新增 [`src/core/retro_hd_pack.h`](src/core/retro_hd_pack.h) / [`src/core/retro_hd_pack.cpp`](src/core/retro_hd_pack.cpp)：面向 GBA / SFC / GB / GBC / NES / MD / PCE / WSC / SMS / NGPC 的无侵入显示层 8×8 RGB565 瓦片指纹替换引擎（FNV-1a 64-bit，自动匹配水平/垂直翻转、Alpha 混合、`YHDP` v1 二进制材质包、默认关闭零开销、支持自动导出瓦片目录），全端接入（Win64 / Linux & macOS SDL2 `--retro-pack` / Android）。
+- 新增零依赖 Python 标准库工具链 [`tools/retro_hd_pack.py`](tools/retro_hd_pack.py)（`dump-to-png` / `pack` / `inspect` / `extract`，内置纯 Python RGBA PNG 编解码器）。
+
+### 局域网存档同步 · 双手柄与回滚联机脚手架 · 封面与游玩时长
+- **纯局域网跨设备存档同步**（[`tools/lan_sync.py`](tools/lan_sync.py)）：零外部依赖、零云端/遥测，提供 6 位 PIN 码认证、响应式移动端中文网页端、存档扩展名白名单、路径穿越防护、原子写入与 SHA-256 校验（含 `--self-test` 自测）。
+- **双人手柄热插拔与确定性回滚联机骨架**：SDL2 桌面端升级支持双人手柄热插拔（1P/2P 独立映射）；新增 [`src/core/netplay.h`](src/core/netplay.h) / [`src/core/netplay.cpp`](src/core/netplay.cpp)（24 字节 CRC32 `InputPacket` 编解码与基于即时存档的 `RollbackSession` 回滚会话骨架）。
+- **游戏库自动末帧封面与游玩时长统计**：Win64 与 SDL2 桌面端切出/退出游戏时自动保存 160×120 24bpp 封面缩略图（`.cover.bmp`）并累计每款游戏的真实游玩时长（自动持久化至 `library.json`）。
+
+### 工程质量、验证闭环与 5 路跨平台 CI（新增 macOS）
+- **历史遗留检查项清零**：修复 `--android-bridge-exam` 中 2 项遗留路径依赖（干净克隆下全部通过，**0 FAIL**）；新增可选外部 CPU 单步语料验证器 [`tools/cpu_singlestep_check.py`](tools/cpu_singlestep_check.py)（缺失外部语料时诚实报告 `SKIPPED`）。
+- **安全与回归断言扩展至 138 项**：[`ycore-safety-test`](tools/safety_test.cpp) 覆盖 PSP VFPU/GE/多线程、NGP microDMA/块指令、VB 位串/CHR 镜像、PS1 XA-ADPCM/CD-DA/MDEC/DualShock、N64 Z-Buffer、`.yhdp` 材质包替换与损坏拒收、以及 `ynet::RollbackSession` 确定性回滚。
+- **CI 升级为 5 路并发验证**（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）：新增 **`macOS · CMake + SDL2 Frontend, CTest & Report`** 流水线，并在 CI 中纳入 `lan_sync.py --self-test` 与 `cpu_singlestep_check.py`。
 
 ---
 

@@ -7795,7 +7795,9 @@ int RunAndroidBridgeExam()
         };
         const std::string hubTxt = readFile8("android_src/java/ou/zz/hsh/HomeLauncherView.java");
         const std::string i18Txt8 = readFile8("android_src/java/ou/zz/hsh/I18nCatalog.java");
-        const std::string sumTxt = readFile8("docs/SUMMARY_R1876_R1890.md");
+        const std::string chgTxt = readFile8("CHANGELOG.md");
+        const std::string progTxt = readFile8("PROGRESS.md");
+        const std::string noticeTxt = readFile8("THIRD_PARTY_NOTICES.md");
 
         chk("A501 HomeLauncherView 新增 4 档原位直选排序芯片(最近优先/游玩时长/按名称/按平台)点击即刻原位重排",
             (hubTxt.find("private int sortMode = 0;") != std::string::npos
@@ -7842,14 +7844,10 @@ int RunAndroidBridgeExam()
         chk("A505 R1890 15 轮节点机审全站 36 纯 Java 模块持续保持「双终极满贯」(五零满贯 + 0 弹窗内部自毁重建)",
             (jCnt8 >= 36 && badLegacy8 == 0 && selfReb8 == 0) ? 1 : 0, 1);
 
-        chk("A506 15 轮阶段总结 docs/SUMMARY_R1876_R1890.md 完备齐整(覆盖清单/主线/数字/代价/教训/下15轮)",
-            (sumTxt.find("# R1876–R1890") != std::string::npos
-             && sumTxt.find("## 一、清单") != std::string::npos
-             && sumTxt.find("## 二、主线") != std::string::npos
-             && sumTxt.find("## 三、数字") != std::string::npos
-             && sumTxt.find("## 四、代价") != std::string::npos
-             && sumTxt.find("## 五、教训") != std::string::npos
-             && sumTxt.find("## 六、下 15 轮") != std::string::npos) ? 1 : 0, 1);
+        chk("A506 公开文档完备齐整(CHANGELOG.md + PROGRESS.md + THIRD_PARTY_NOTICES.md 可在干净克隆复核)",
+            (!chgTxt.empty() && !progTxt.empty() && !noticeTxt.empty()
+             && noticeTxt.find("Musashi") != std::string::npos
+             && noticeTxt.find("Nuked-OPM") != std::string::npos) ? 1 : 0, 1);
     }
 
     // ---- R1891: MD 真机 Z80 VBlank 中断 / 9 位串行 Bank / YM2612 频率声像通道 DAC 六连击复活 + Android 按键映射 2 列网格与备份统计卡片 ----
@@ -8473,7 +8471,9 @@ int RunAndroidBridgeExam()
             bool smoothBlockedOk = false;
             bool smsSafeOk = false;
             std::string err13;
-            if (yeng::Load("nds", "rom/牧场物语精灵驿站.nds", err13) == 0) {
+            const char* ndsSample = std::filesystem::exists("samples/nds-2d-layers.nds")
+                ? "samples/nds-2d-layers.nds" : "rom/牧场物语精灵驿站.nds";
+            if (yeng::Load("nds", ndsSample, err13) == 0) {
                 yeng::SetNdsHdScale(3);
                 yeng::RunFrames(2);
                 int w0 = 0, h0 = 0, w1 = 0, h1 = 0;
@@ -8494,7 +8494,9 @@ int RunAndroidBridgeExam()
             // 在 scale2d=3 保持开启的情况下加载单屏 256x192 SMS ROM，严禁被误放大到 768x576
             NdsSet2DScale(3);
             NdsSet3DScale(3);
-            if (yeng::Load("sms", "gba/hmds-sms.sms", err13) == 0) {
+            const char* smsSample = std::filesystem::exists("samples/sms-demo.sms")
+                ? "samples/sms-demo.sms" : "gba/hmds-sms.sms";
+            if (yeng::Load("sms", smsSample, err13) == 0) {
                 yeng::RunFrames(2);
                 int sw = 0, sh = 0;
                 const uint16_t* sp = yeng::Screen(0, sw, sh);

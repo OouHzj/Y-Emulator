@@ -36,8 +36,11 @@ jobs:
       - name: Smoke-check compiled SDL2 desktop frontend
         run: ./build-cli/ycore-sdl --help
 
-      - name: Run CTest suite
-        run: ctest --test-dir build-cli --output-on-failure
+      - name: Run CTest suite & LAN sync self-test
+        run: |
+          ctest --test-dir build-cli --output-on-failure
+          python3 tools/lan_sync.py --self-test
+          python3 tools/cpu_singlestep_check.py
 
       - name: Generate reproducible verification report
         run: |
@@ -53,6 +56,50 @@ jobs:
             TEST_REPORT-linux.md
             TEST_REPORT-linux.json
 
+  macos-cmake:
+    name: macOS · CMake + SDL2 Frontend, CTest & Report
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SDL2 via Homebrew
+        run: brew install sdl2
+
+      - name: Show toolchain versions
+        run: |
+          clang++ --version | head -n 1
+          cmake --version | head -n 1
+          sdl2-config --version
+
+      - name: Configure CMake (C++20 / C11 + real SDL2 frontend)
+        run: cmake -S . -B build-cli -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$(brew --prefix)" -DYBUILD_SDL=ON
+
+      - name: Build ycore, ycore-cli, ycore-sdl & ycore-safety-test
+        run: cmake --build build-cli --parallel
+
+      - name: Smoke-check compiled SDL2 desktop frontend
+        run: ./build-cli/ycore-sdl --help
+
+      - name: Run CTest suite & LAN sync self-test
+        run: |
+          ctest --test-dir build-cli --output-on-failure
+          python3 tools/lan_sync.py --self-test
+
+      - name: Generate reproducible verification report
+        run: |
+          python3 tools/ci_report.py --cmake-dir build-cli --out TEST_REPORT-macos.md --json TEST_REPORT-macos.json
+          cat TEST_REPORT-macos.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload macOS verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-macos
+          path: |
+            TEST_REPORT-macos.md
+            TEST_REPORT-macos.json
+
   linux-sanitizers:
     name: Linux · ASan + UBSan Memory Safety & Fixture Verification
     runs-on: ubuntu-latest
@@ -66,13 +113,13 @@ jobs:
       - name: Build instrumented targets
         run: cmake --build build-asan --parallel
 
-      - name: Run CTest (108+ safety & hardware tests) under ASan + UBSan
+      - name: Run CTest (138+ safety & hardware tests) under ASan + UBSan
         env:
           ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: ctest --test-dir build-asan --output-on-failure -V
 
-      - name: Run 17-core deterministic fixtures under ASan + UBSan
+      - name: Run 20-core deterministic fixtures under ASan + UBSan
         env:
           ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1

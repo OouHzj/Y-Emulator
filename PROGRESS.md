@@ -104,8 +104,16 @@
   - **PC Engine**（`pce.cpp`）：512 项 VCE RGB565 预查表 + 8px 瓦片跨度零块早退；`gba/hmds-pcedemo.bin` 600 帧由 `0.432 ms`（`2312.8 FPS`）降至 **`0.364 ms`（`2,748 FPS`，+18.8%）**；
   - **回归验证**：`build/hmds.exe` 0 警告、`save_field_probe.py` 未存候选 `0`、`ycore-safety-test` 扩展至 **PASS 127 / FAIL 0**、`ci_report.py` **6/6 PASS**（19/19 夹具全屏哈希零漂移）。
 
+- **v1.5.0 里程碑（2027-01-03 · `HMDS_ROUND 1914` · 6 步进阶路线图全部闭环）**：
+  - **PSP 核心深度升级 + 真实开源自制实测**（`42c07ae`）：补齐 128 寄存器 VFPU 矢量指令、GE 硬件纹理/CLUT/16×8 Swizzle/Alpha/块拷贝/Stall 流式队列、HLE 协作多线程调度器与只读同目录 `IoFileMgr`；在本地外部测试目录用开源 `Luxotick/pspalatro`（v1.1.6，1.53 MB PSPSDK C `EBOOT.PBP`）实测成功启动 `crt0`、读取 `settings.ini`、并发 6 线程并渲染清晰 Swizzled RGBA4444 文字画面。
+  - **NGPC & Virtual Boy 深化 + 真实开源自制实测 + 全平台 3D 配色 UI**（`fe3704c`）：NGPC 补齐 4 通道 microDMA、块传送/比较、`DAA`/`BS1F`/`MIRR`/`MUL`/`DIV`、修复 `$E0..$FF` 扩展寄存器步距与真实 `$6FCC` VBlank 向量，本地跑通开源 2 MB RPG `Guardians of the Nocturne` 全彩标题界面；VB 补齐 V810 `op==0x1F` 位串指令、VIP `$00078000–$0007FFFF` 线性 CHR 镜像与 `DPSTTS/XPSTTS` 同步，本地跑通 `VUE Snake`/`BLOX`/`Red Square` 三款开源自制，并在 Win64（`Ctrl+V`）/ SDL2（`--vb-palette`/`F6`）/ Android（显示选项三选一）全栈打通红黑/红青 3D/灰度切换。
+  - **PS1 影音外设 + N64 3D 深度**（`25ea827`）：严守 PS1 `2,775,704` B 与 N64 `4,194,580` B 即时存档契约，补齐 PS1 XA-ADPCM / CD-DA 流式音频混音、MDEC 硬件 8×8 IDCT 视频解码与 DualShock `0x73` 协议，补齐 N64 RDP 16 位 Z-Buffer / Gouraud / Scissor 3D 光栅。
+  - **跨平台无侵入复古高清材质包 `.yhdp`**（`f3483b4`）：实现 8×8 瓦片 FNV-1a 64-bit 指纹替换引擎（含 H/V 翻转自动匹配）与零依赖 Python 工具链 `tools/retro_hd_pack.py`。
+  - **纯局域网存档同步 + 双手柄 + 回滚联机骨架 + 封面与时长**（`5a8abb3`）：新增零云端 PIN 认证局域网同步 `tools/lan_sync.py`、SDL2 双人手柄热插拔、`src/core/netplay.h/.cpp` 确定性回滚联机骨架与 Win64/SDL2 自动末帧封面 `.cover.bmp` / 游玩时长统计。
+  - **历史欠债清零 + 5 路含 macOS CI**：修复 `--android-bridge-exam` 中 2 项遗留路径依赖（干净克隆下 **0 FAIL**），新增可选外部 CPU 单步语料验证器 `tools/cpu_singlestep_check.py`，`ycore-safety-test` 扩展至 **138/138 PASS**，CI 扩展为含 `macos-latest` SDL2 的 5 路并发验证。
+
 ### 进行中
-- 非 NDS/GBA 核心专项优化第二批（PS1 半透明 4 模式/CD-ROM/GTE、SFC 高分与色彩数学、WSC/SMS/GG、CPS2/NeoGeo/N64/Saturn）与全新自研未支持平台立项。
+- 商业游戏进一步兼容性细化（面向合法自备 ROM 的音频/时序/着色细节）与可选真实手机端长时间运行验证。
 
 ---
 

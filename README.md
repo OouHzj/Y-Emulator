@@ -20,10 +20,10 @@
 
 <p>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-10B981?style=for-the-badge" alt="License GPL-3.0" /></a>
-  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.4.0-0EA5E9?style=for-the-badge" alt="Release v1.4.0" /></a>
+  <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.5.0-0EA5E9?style=for-the-badge" alt="Release v1.5.0" /></a>
   <a href="https://github.com/OouHzj/Y-Emulator/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/OouHzj/Y-Emulator/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
   <img src="https://img.shields.io/badge/Cores-21_%2B_J2ME-14B8A6?style=for-the-badge" alt="21 Cores + J2ME" />
-  <img src="https://img.shields.io/badge/C%2B%2B20-Win64_%7C_Android_%7C_Linux-1F2937?style=for-the-badge" alt="Platforms" />
+  <img src="https://img.shields.io/badge/C%2B%2B20-Win64_%7C_Android_%7C_Linux_%7C_macOS-1F2937?style=for-the-badge" alt="Platforms" />
 </p>
 
 </div>
@@ -32,9 +32,9 @@
 
 > 🌱 **持续更新说明**：此版本不会是最终版，项目会保持缓慢、稳定的持续更新。
 
-> 🛠️ **2027.01.02 · [v1.4.0 正式版](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.4.0)**　多机种画质与帧率双优化 · 五机种硬件精度修复 · 存档原子保护 · 完整 SDL2 桌面端
+> 🚀 **2027.01.03 · [v1.5.0 正式版](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.5.0)**　三大全新自研核心（NGPC / VB / PSP）+ 真实开源自制程序实测 · PS1/N64/街机多核深化 · 跨平台复古高清包 · 纯局域网同步 · 5 路含 macOS CI
 >
-> **画质与帧率全面升级**：GBA / SFC / GB 实测帧率分别提升 **+40.0%** / **+86.8%** / **+36.6%**，新增零开销 `AGB-001`/`CGB-001` LCD 校色与跨平台 2×–6× 边缘自适应高清；PS1 新增 **真 2×（`640×480`）内部 3D 光栅** 与 128 KiB 记忆卡 `.mcr`；NDS 修复 4×–6× 下 3D 回退 1× 与 UI 暗边并优化 ARM/Thumb 与 3D 管线；Win64 单屏原生比例高清直出、Android 升级 9-tap xBR / 分模式着色器 / Ping-Pong 双纹理与原子存档备份、Linux/macOS 上线完整可玩 SDL2 前端。
+> **核心与体验大步跃升**：新增 **NGPC / Virtual Boy / PSP** 三个 100% 自研核心（PSP 补齐 128 寄存器 VFPU、GE Swizzle 纹理/Alpha/块拷贝与多线程调度，实测跑通开源 `PSPalatro`；NGPC 补齐 4 通道 microDMA 与真实向量，实测跑通开源 RPG `Guardians of the Nocturne`；VB 补齐 V810 位串指令、CHR 镜像与三端红青 3D 配色切换，实测跑通 3 款开源自制）；PS1 补齐 **XA-ADPCM / CD-DA / MDEC 硬件视频解码 / DualShock**（严守 `2,775,704` B 存档兼容），N64 补齐 16 位 Z-Buffer 3D 光栅，CPS1/MD/NES/PCE/WSC/SMS/CPS2 全面提速；新增跨平台无侵入复古高清材质替换（`.yhdp`）、零云端纯局域网存档同步（`tools/lan_sync.py`）、双人手柄热插拔与回滚联机骨架、自动封面/游玩时长，并将 CI 升级为含 **macOS** 的 **5 路并发验证**（`ycore-safety-test` 扩至 **138 项**）。
 >
 > [查看本次更新日志](CHANGELOG.md) · [用户手册](docs/USER_GUIDE.md) · [测试与性能数据](#-可复现测试与性能基准说明)
 
@@ -44,11 +44,11 @@
 
 核心特性：
 - 🎮 **多机种统一架构（21 个平台核 + J2ME）**：覆盖 NDS、GBA、GB/GBC、NES、SNES/SFC、MD、PS1、Saturn、N64、PCE、WSC、SMS/GG、CPS1、CPS2、NeoGeo、MSX、ZX Spectrum、DOS、**Neo Geo Pocket / Color（NGPC）**、**Virtual Boy（VB）**、**PlayStation Portable（PSP）** 与 J2ME（MIDP）。绝大多数核心逻辑、音频 DSP 与双端外壳为本项目独立编写，同时在 68000 CPU、YM2151 音频与浮点支持中如实集成了成熟开源组件（见下方 [第三方开源组件清单](#-第三方开源组件与许可证)）。
-- 🎨 **NDS HD 2.0 外置 2K 显示层替换引擎**：支持 NDS 双屏 1×–6×（最高单屏 `1536×1152`）外置高清图集替换，覆盖 BG0–3（含 256 色扩展调色板）与 OAM 精灵、16K 高速分页图集（`atlas.txt`）、ROM 指纹严格隔离、帧内写代数缓存与全不透明 2K 块零冗余 2D 跳过，**绝不改写原始 ROM、原生 VRAM 与存档数据**。
-- 🖥️ **现代 Win64 桌面端**：基于原生 Win32 + GDI+ 实现暗色翡翠青游戏库，支持原生文件/文件夹拖放与原路径多选导入（兼容中文与空格路径）、搜索、平台筛选、收藏与标签、只读 2K 图集探测、游戏内半透明悬浮顶栏（实时显示倍率与命中率）、全核心电池存档自动落盘、XInput 手柄、倒带、即时存档、NDS 吹麦/合盖/RTC 快捷键、内置 Action Replay 金手指与内存搜索。
-- 🐧 **跨平台 Linux / macOS SDL2 桌面端与 CLI**：支持完整 SDL2 窗口、48 kHz 音频、NDS 双屏布局与鼠标触控、手柄热插拔、压缩包自动解析、即时存档、倒带与 NDS HD 2.0；同时提供无头 `ycore-cli` 用于批量验证与截图。
-- 📱 **原生 Android 移动端**：36 模块纯 Java 界面 + JNI + OpenGL ES 硬件着色器（Sharp Bilinear / CRT / LCD / Vibrant）+ AAudio 低延迟音频、自适应虚拟手柄、自由双屏拖拽、零权限软件吹麦、离线金手指与 **2K 图集开局自动加载**。
-- 🧪 **可复现的干净克隆验证与边界安全测试**：提供基于 CMake / CTest 的跨平台构建与验证脚本 [`tools/ci_report.py`](tools/ci_report.py)，在干净克隆环境中即可独立复现编译、22 份内置开源夹具（覆盖 20 个核心）的确定性哈希、**131 项**畸形 ROM/压缩包/存档/DOS 沙箱与硬件回归安全测试（`ycore-safety-test`）以及 Win64 14 项无 ROM 自检，明确区分通过、跳过与未实测项。
+- 🎨 **NDS HD 2.0 & 跨平台复古高清材质替换（`.yhdp`）**：支持 NDS 双屏 1×–6×（最高单屏 `1536×1152`）外置高清图集替换与 16K 分页图集（`atlas.txt`），同时新增面向 GBA/SFC/GBC/NES/MD/PCE/WSC/SMS/NGPC 的 8×8 瓦片指纹无侵入材质替换（`YHDP` v1 格式 + [`tools/retro_hd_pack.py`](tools/retro_hd_pack.py) 零依赖打包工具），**绝不改写原始 ROM、原生 VRAM 与存档数据**。
+- 🖥️ **现代 Win64 桌面端**：基于原生 Win32 + GDI+ 实现暗色翡翠青游戏库，支持原生文件/文件夹拖放与原路径多选导入（兼容中文与空格路径）、自动末帧封面与游玩时长统计、搜索、平台筛选、收藏与标签、只读 2K 图集探测、游戏内半透明悬浮顶栏、全核心电池存档自动落盘、XInput 手柄、倒带、即时存档、VB 3D 配色切换（`Ctrl+V`）、NDS 吹麦/合盖/RTC 快捷键与内置 Action Replay 金手指。
+- 🐧 **跨平台 Linux / macOS SDL2 桌面端与 CLI**：支持完整 SDL2 窗口、48 kHz 音频、NDS 双屏布局与鼠标触控、双人手柄热插拔、自动封面、`.yhdp` 高清包、VB 3D 配色（`--vb-palette` / `F6`）、压缩包自动解析、即时存档与倒带；同时提供无头 `ycore-cli` 与零云端纯局域网存档同步工具 [`tools/lan_sync.py`](tools/lan_sync.py)。
+- 📱 **原生 Android 移动端**：36 模块纯 Java 界面 + JNI + OpenGL ES 硬件着色器（含 9-tap xBR / LCD / CRT / Vibrant）+ AAudio 低延迟音频、自适应虚拟手柄、自由双屏拖拽、VB 三配色（红黑/红青 3D/灰度）即时切换、零权限软件吹麦、离线金手指与 **2K 图集开局自动加载**。
+- 🧪 **5 路跨平台 CI 与边界安全测试**：提供基于 CMake / CTest 的跨平台构建与验证脚本 [`tools/ci_report.py`](tools/ci_report.py)，覆盖 **Linux SDL2 / Linux ASan+UBSan / macOS SDL2 / Windows MinGW-w64 / Android 3-ABI NDK** 五路并发验证，包含 22 份内置开源夹具确定性哈希、**138 项**边界安全与硬件回归测试（`ycore-safety-test`）、14 项无 ROM 自检及局域网同步自测，明确区分通过、跳过与未实测项。
 - 🔒 **离线本地优先**：零遥测、零统计上报、不申请麦克风/定位/通讯录等无关权限，沙箱边界与限制详见 [`SECURITY.md`](SECURITY.md)。
 
 ---
@@ -118,7 +118,7 @@
 flowchart TB
     subgraph Cores["核心模拟层 · C++20 (src/core/)"]
         direction LR
-        C1["掌机核<br/>NDS · GBA · GB/GBC · WSC"]
+        C1["掌机核<br/>NDS · GBA · GB/GBC · WSC · NGPC · VB · PSP"]
         C2["家用机核<br/>NES · SFC/SNES · MD(Musashi) · PCE · SMS · PS1 · SS · N64"]
         C3["街机 / 微机 / JVM<br/>CPS1(Musashi+Nuked-OPM) · CPS2 · NeoGeo · MSX · ZX · DOS · J2ME"]
     end
@@ -154,15 +154,15 @@ flowchart TB
 | **掌机** | **GBA** | 主力开发 | ARM7TDMI、HLE BIOS、Mode 0–5、4 通道 DMA、DirectSound A/B | `gba/hmds-demo.gba` 确定性哈希 |
 | **掌机** | **GB / GBC** | 可玩验证 | LR35902、MBC1/3/5、四模式 STAT、4 通道 PSG | `gba/hmds-gbtest.gb` 确定性哈希 |
 | **掌机** | **WSC** | 基础验证 | NEC V30MZ、纵横屏、4096 色查找表 + 8px 跨度渲染、4 通道音源与 256KB SRAM | `gba/hmds-wscdemo.wsc` 确定性哈希 |
-| **掌机** | **NGP / NGPC** *(自研)* | 夹具验证 | TLCS-900H CPU + 复用自研 Z80、K1GE/K2GE `160×152`、T6W28 立体声 PSG 与 Flash 存档（不承诺商业兼容性） | `samples/ngp-demo.ngc` + `ycore-safety-test` |
-| **掌机** | **Virtual Boy** *(自研)* | 夹具验证 | NEC V810 32-bit RISC、VIP `384×224` 双目立体（红黑/红青 3D/灰度）、VSU 6 声道与 64KB SRAM（不承诺商业兼容性） | `samples/vb-demo.vb` + `ycore-safety-test` |
-| **掌机** | **PSP** *(自研)* | 夹具验证 | MIPS32r2 Allegrex + COP1 FPU、ELF32/PRX `.lib.stub` NID 链接、PBP/ISO9660/CSO、GE `480×272` 光栅与基础 HLE（仅覆盖未加密自制程序，不含商业加密游戏） | `samples/psp-demo.pbp` + `ycore-safety-test` |
+| **掌机** | **NGP / NGPC** *(自研)* | 自制实测 | TLCS-900H（含 microDMA/块指令/真实向量）+ 复用自研 Z80、K1GE/K2GE `160×152`、T6W28 立体声 PSG 与 Flash 存档（不承诺商业兼容性） | `samples/ngp-demo.ngc` + 本地实测开源 `Guardians of the Nocturne` |
+| **掌机** | **Virtual Boy** *(自研)* | 自制实测 | NEC V810（含位串指令）、VIP `384×224` 双目立体（线性 CHR 镜像 + 全平台红黑/红青 3D/灰度切换）、VSU 6 声道与 64KB SRAM（不承诺商业兼容性） | `samples/vb-demo.vb` + 本地实测 3 款开源 VB 自制 |
+| **掌机** | **PSP** *(自研)* | 自制实测 | MIPS32r2 Allegrex + COP1 FPU + 128 寄存器 VFPU、ELF/PRX NID 链接、PBP/ISO/CSO、GE 纹理/Swizzle/Alpha/块拷贝与 HLE 多线程调度（仅覆盖未加密自制程序） | `samples/psp-demo.pbp` + 本地实测开源 `PSPalatro` |
 | **家用机** | **SNES / SFC** | 进阶验证 | 65816、BG Mode 0–7、GDMA/HDMA、SPC700 + S-DSP | `gba/hmds-sfcdemo.bin` + `--selfcheck` (PPU/HDMA/IRQ/SPC700) |
 | **家用机** | **NES / FC** | 可玩验证 | 6502、逐扫描线 PPU、5 通道 APU、Mapper 0/1/2/3/4/7/9/10/11/66/69 | `gba/hmds-nesdemo.nes` 确定性哈希 |
 | **家用机** | **Mega Drive (MD)** | 可玩验证 | **Musashi v4.60** (68000) + Z80、VDP（含 2-cell 列滚动/窗口/SH-HL/H-Int）、YM2612 + PSG | `gba/hmds-mddemo.bin` 60 帧确定性哈希 |
-| **家用机** | **PS1** | 功能验证 | MIPS R3000A、GTE、GPU（含真 2× `640×480`）、CD-ROM 连续流式读与 24 通道 ADPCM SPU | 内置硬件单元断言（不含商业 ISO） |
+| **家用机** | **PS1** | 功能验证 | MIPS R3000A、GTE、GPU（含真 2× `640×480`）、CD-ROM（XA-ADPCM / CD-DA / 流式读）、MDEC 硬件解码、DualShock 与 24 通道 SPU | 内置硬件单元断言 + `ycore-safety-test`（不含商业 ISO） |
 | **家用机** | **PCE / SMS** | 基础验证 | HuC6280/VDC 与 Z80/VDP Mode 4 基础通路 | `hmds-pcedemo.bin` / `hmds-sms-draw.sms` |
-| **家用机** | **Saturn / N64** | 实验级 | SH-2/VDP2 与 MIPS III/基础 RDP 演示验证，不承诺商业游戏 | `ss-demo.bin` / `hmds-n64demo.n64` + `--selfcheck` (41 条) |
+| **家用机** | **Saturn / N64** | 实验级 | SH-2/VDP2 与 MIPS III / RDP 16 位 Z-Buffer 3D 光栅演示验证，不承诺商业游戏 | `ss-demo.bin` / `hmds-n64demo.n64` + `--selfcheck` (41 条) |
 | **街机** | **CPS1 / CPS2 / NeoGeo** | 演示/基础验证 | **Musashi v4.60** (68000) + **Nuked-OPM** (CPS1 YM2151) / QSound / YM2610 | `cps1-demo.bin` / `cps2-demo.bin` / `neogeo-demo.p1` |
 | **微机** | **MSX1 / ZX 128K** | 基础验证 | Z80、TMS9918 / AY PSG、TAP/SNA/Z80 快照 | `hmds-msx-gfx.msx` / `hmds-zx-mc.rom` |
 | **微机** | **DOS (8086)** | 实验级 | 16 位实模式 `.COM`/`.EXE(MZ)` 与分离式 `dos/` + `dos_out/` 沙箱 | `hmds-dosdemo.com` + `--selfcheck` (111 条) + `ycore-safety-test` |
@@ -178,10 +178,11 @@ flowchart TB
 
 | 套件 | 干净克隆可复现？ | CI 运行状态 | 验证内容 |
 | :--- | :---: | :---: | :--- |
-| `ycore-cli --selftest` | ✅ | Linux & Windows CI | 核心门面空载健壮性 |
-| [`ycore-safety-test`](tools/safety_test.cpp) | ✅ | Linux / ASan+UBSan / Windows CI | **131 项**检查，覆盖畸形 ROM、压缩包与 DOS 沙箱、原子存档状态码、运行态自检只读保护、PS1 真 2× 3D & CD-ROM / NDS 4×–6× / MD VDP / NES 扩展 Mapper / NGP / VB / PSP 硬件回归 |
-| 20 核内置开源夹具确定性校验（22 份） | ✅ | Linux / ASan+UBSan / Windows CI | 逐一比对 22 份内置样例的全部屏幕哈希（含 NDS 双屏与按键响应、NGP、VB、PSP 开源自制夹具） |
-| Linux SDL2 桌面端构建 (`ycore-sdl`) | ✅ | Linux CI (`libsdl2-dev`) | 验证完整 SDL2 图形/音频/手柄前端在 Linux 下编译与启动 |
+| `ycore-cli --selftest` | ✅ | Linux / macOS / Windows CI | 核心门面空载健壮性 |
+| [`ycore-safety-test`](tools/safety_test.cpp) | ✅ | Linux / ASan+UBSan / macOS / Windows CI | **138 项**检查，覆盖畸形 ROM、压缩包与 DOS 沙箱、原子存档状态码、PS1 XA-ADPCM/CD-DA/MDEC/DualShock、N64 Z-Buffer、`.yhdp` 高清材质包、回滚联机骨架与 NGP / VB / PSP 硬件回归 |
+| 20 核内置开源夹具确定性校验（22 份） | ✅ | Linux / ASan+UBSan / macOS / Windows CI | 逐一比对 22 份内置样例的全部屏幕哈希（含 NDS 双屏与按键响应、NGP、VB、PSP 开源自制夹具） |
+| Linux / macOS SDL2 桌面端构建 (`ycore-sdl`) | ✅ | Linux & macOS CI (`SDL2`) | 验证完整 SDL2 图形/音频/双人手柄前端在 Linux 与 macOS 下编译与启动 |
+| 纯局域网存档同步自测 (`tools/lan_sync.py`) | ✅ | Linux & macOS CI | 验证 PIN 认证、路径穿越防护、原子上传下载与 SHA-256 校验 |
 | Android 3-ABI NDK 构建与 APK 卫生检查 | ✅ | Android CI (`ubuntu-latest`) | 编译 `arm64-v8a` / `armeabi-v7a` / `x86_64` 调试包，自动验证三架构 `.so` 与最小权限白名单 |
 | `hmds.exe --selfcheck` | ✅ (Windows) | Windows CI | **14 项无 ROM 自检（688 条断言）**，覆盖显示/统计/SFC/SPC700/音频/Class/JAR/JVM/N64/RMS/DOS/快捷键 |
 | `tools/nds_hd_check.py` | ✅ (Windows) | Windows CI | **6 项** NDS HD 2.0 像素对齐、图集一致与损坏回退验证 |
@@ -224,8 +225,8 @@ flowchart TB
 ### 方式一：下载预编译发行版（推荐玩家）
 
 前往 [**GitHub Releases**](https://github.com/OouHzj/Y-Emulator/releases) 下载对应平台文件（建议对照 `SHA256SUMS.txt` 校验）：
-- **Windows 64 位绿色版**：下载 **`Y-Emulator-v1.4.0-win64.zip`**（内含 `hmds.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `TEST_REPORT.md`），解压双击 `hmds.exe` 即可打开游戏库。
-- **Android 正式版 APK**：下载安装 **`Y-Emulator-v1.4.0-android.apk`**（含 `arm64-v8a` / `armeabi-v7a` / `x86_64` 原生库）。
+- **Windows 64 位绿色版**：下载 **`Y-Emulator-v1.5.0-win64.zip`**（内含 `hmds.exe`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 与 `TEST_REPORT.md`），解压双击 `hmds.exe` 即可打开游戏库。
+- **Android 正式版 APK**：下载安装 **`Y-Emulator-v1.5.0-android.apk`**（含 `arm64-v8a` / `armeabi-v7a` / `x86_64` 原生库，与旧正式版同签名可直接覆盖升级）。
 
 ### 方式二：从源码编译（开发者）
 
@@ -280,7 +281,7 @@ python tools/build_android.py --build
 | [用户手册 (docs/USER_GUIDE.md)](docs/USER_GUIDE.md) | Windows 现代游戏库、Android 端、快捷键、存档与 NDS HD 2.0 指南 |
 | [卡带存档说明 (docs/SAVE.md)](docs/SAVE.md) | NDS 存档容量、落盘时机、写入失败处理与 GB / GBA / SFC 存档边界 |
 | [安装与构建说明 (docs/INSTALL.md)](docs/INSTALL.md) | 发行版校验、便携模式与各平台编译步骤 |
-| [核心状态与验证边界 (docs/CORE_VERDICTS.md)](docs/CORE_VERDICTS.md) | 18 核 + J2ME 的成熟度分层、组件来源与诚实边界 |
+| [核心状态与验证边界 (docs/CORE_VERDICTS.md)](docs/CORE_VERDICTS.md) | 21 核 + J2ME 的成熟度分层、组件来源与诚实边界 |
 | [平台兼容性说明 (docs/COMPAT.md)](docs/COMPAT.md) | 各操作系统与硬件环境已测/未测范围 |
 | [NDS HD 2.0 技术说明 (docs/PLAN_NDS_HD_PILOT.md)](docs/PLAN_NDS_HD_PILOT.md) | 外置高清图集格式、图块扫描工具与性能实测口径 |
 | [开发者手册 (docs/DEV_GUIDE.md)](docs/DEV_GUIDE.md) | 目录结构、构建清单同步原则与本地验证流程 |
