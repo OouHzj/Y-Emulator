@@ -228,90 +228,111 @@ void SMS::RenderFrame()
     const u8 scx = vdpRegs[8], scy = vdpRegs[9];
     const bool hlock = (vdpRegs[0] & 0x40) != 0;               // 顶部 2 行（y<16）不横滚
     const bool vlock = (vdpRegs[0] & 0x80) != 0;               // 右侧 8 列（x>=192）不纵滚
+    auto RenderBgSpan = [&](u16* dstRow, int xStart, int xEnd, u8 effScx, int py) {
+        const int row = (py >> 3) & 31, fy = py & 7;
+        const u16 rowBase = (u16)(ntBase + (u16)(row * 64));
+        int x = xStart;
+        while (x < xEnd) {
+            const u8 px = (u8)(x + effScx);
+            const int col = (px >> 3) & 31, fx0 = px & 7;
+            int run = 8 - fx0;
+            if (x + run > xEnd) run = xEnd - x;
+            const u16 ea = (u16)((rowBase + (u16)(col * 2)) & 0x3FFF);
+            const u16 w = (u16)(vram[ea] | (vram[(ea + 1) & 0x3FFF] << 8));
+            const u16 tile = (u16)(w & 0x1FF);
+            const bool hf = (w & 0x0200) != 0;
+            const bool vf = (w & 0x0400) != 0;
+            const u16* palPtr = &pal565[((w >> 11) & 1) * 16];
+            const int ty = vf ? (7 - fy) : fy;
+            const u16 ta = (u16)((patBase + tile * 32 + ty * 4) & 0x3FFF);
+            const u8 b0 = vram[ta];
+            const u8 b1 = vram[(ta + 1) & 0x3FFF];
+            const u8 b2 = vram[(ta + 2) & 0x3FFF];
+            const u8 b3 = vram[(ta + 3) & 0x3FFF];
+            if ((b0 | b1 | b2 | b3) == 0) {
+                if (realHw) {
+                    const u16 c0 = palPtr[0];
+                    for (int k = 0; k < run; k++) dstRow[x + k] = c0;
+                }
+            } else {
+                for (int k = 0; k < run; k++) {
+                    const int fx = fx0 + k;
+                    const int bit = hf ? fx : (7 - fx);
+                    const u8 ci = (u8)(((b0 >> bit) & 1u) | (((b1 >> bit) & 1u) << 1)
+                                     | (((b2 >> bit) & 1u) << 2) | (((b3 >> bit) & 1u) << 3));
+                    if (ci || realHw) dstRow[x + k] = palPtr[ci];
+                }
+            }
+            x += run;
+        }
+    };
     for (int y = 0; y < 192; y++) {
         const u8 effScx = (hlock && y < 16) ? 0 : scx;
-        const int pyScroll = (y + (int)scy) % 224;
-        const int pyLock = y;
+        int pyScroll = y + (int)scy;
+        if (pyScroll >= 224) pyScroll -= 224;
+        if (pyScroll >= 224) pyScroll -= 224;
         u16* dstRow = &fbSms[y * 256];
-        int prevKey = -1;
-        u8 b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-        bool hf = false;
-        const u16* palPtr = pal565;
-        for (int x = 0; x < 256; x++) {
-            const int py = (vlock && x >= 192) ? pyLock : pyScroll;
-            const int row = (py >> 3) & 31, fy = py & 7;
-            const u8 px = (u8)(x + effScx);
-            const int col = (px >> 3) & 31, fx = px & 7;
-            const int key = (py << 5) | col;
-            if (key != prevKey) {
-                prevKey = key;
-                const u16 ea = (u16)((ntBase + (u16)((row * 32 + col) * 2)) & 0x3FFF);
-                const u16 w = (u16)(vram[ea] | (vram[(ea + 1) & 0x3FFF] << 8));
-                const u16 tile = (u16)(w & 0x1FF);
-                hf = (w & 0x0200) != 0;
-                const bool vf = (w & 0x0400) != 0;
-                palPtr = &pal565[((w >> 11) & 1) * 16];
-                const int ty = vf ? (7 - fy) : fy;
-                const u16 ta = (u16)((patBase + tile * 32 + ty * 4) & 0x3FFF);
-                b0 = vram[ta];
-                b1 = vram[(ta + 1) & 0x3FFF];
-                b2 = vram[(ta + 2) & 0x3FFF];
-                b3 = vram[(ta + 3) & 0x3FFF];
-            }
-            const int bit = hf ? fx : (7 - fx);
-            const u8 ci = (u8)(((b0 >> bit) & 1u) | (((b1 >> bit) & 1u) << 1)
-                             | (((b2 >> bit) & 1u) << 2) | (((b3 >> bit) & 1u) << 3));
-            // R1867: 真机 SMS/GG Mode 4 BG 0 号色不透明（绘制 palPtr[0]，禁止 R7 边框色透出吞没白字）
-            if (ci || realHw) dstRow[x] = palPtr[ci];
+        if (vlock) {
+            RenderBgSpan(dstRow, 0, 192, effScx, pyScroll);
+            RenderBgSpan(dstRow, 192, 256, effScx, y);
+        } else {
+            RenderBgSpan(dstRow, 0, 256, effScx, pyScroll);
         }
     }
 
-    // ---- ★ R604：精灵（SAT 64×4B，y=$D0 结束，每行最多 8 个）----
-    memset(sprMask, 0, sizeof(sprMask));                        // ★ R1388：每帧清位图
+    // ---- 精灵（SAT 64 项预扫描，y=$D0 结束，每行最多 8 个）----
+    memset(sprMask, 0, sizeof(sprMask));
     if (!(vdpRegs[1] & 0x40)) return;                          // 显示关
     const u16 satBase = (u16)((vdpRegs[5] & (realHw ? 0x7E : 0xFE)) << 7);
     const u16 sprPat = (vdpRegs[6] & 0x04) ? 0x2000 : 0x0000;
     const int sprH = (vdpRegs[1] & 0x02) ? 16 : 8;
     const int sprW = (vdpRegs[1] & 0x01) ? 16 : 8;
+    const int sxShift = (realHw && (vdpRegs[0] & 0x08)) ? 8 : 0;
+    struct CachedSpr { int top, sx; u16 tile; };
+    CachedSpr sprList[64];
+    int nSpr = 0;
+    for (int i = 0; i < 64; i++) {
+        const u16 ea = realHw ? (u16)((satBase + i) & 0x3FFF) : (u16)((satBase + i * 4) & 0x3FFF);
+        const u8 sy = vram[ea];
+        if (sy == 0xD0) break;
+        const u16 xt = realHw ? (u16)((satBase + 0x80 + i * 2) & 0x3FFF) : (u16)((ea + 1) & 0x3FFF);
+        sprList[nSpr].top = (int)sy + 1;
+        sprList[nSpr].sx = (int)vram[xt] - sxShift;
+        sprList[nSpr].tile = realHw ? (u16)vram[(xt + 1) & 0x3FFF]
+                                    : (u16)(vram[(xt + 1) & 0x3FFF] | ((vdpRegs[6] & 0x01) << 8));
+        nSpr++;
+    }
     static int smsSprDbg = -1;
     if (smsSprDbg < 0) smsSprDbg = getenv("SMS_SPR_DBG") ? 1 : 0;
     int smsWrites = 0;
     for (int y = 0; y < 192; y++) {
         int drawn = 0;
-        for (int i = 0; i < 64; i++) {
-            const u16 ea = realHw ? (u16)((satBase + i) & 0x3FFF) : (u16)((satBase + i * 4) & 0x3FFF);
-            const u8 sy = vram[ea];
-            if (sy == 0xD0) break;
-            const int top = (int)sy + 1;
-            if (y < top || y >= top + sprH) continue;
+        const u32 rowOff = (u32)y * 256u;
+        for (int i = 0; i < nSpr; i++) {
+            const int ty = y - sprList[i].top;
+            if (ty < 0 || ty >= sprH) continue;
             if (drawn >= 8) { status |= 0x40; break; }          // 每行 8 个上限
             drawn++;
-            const u16 xt = realHw ? (u16)((satBase + 0x80 + i * 2) & 0x3FFF) : (u16)((ea + 1) & 0x3FFF);
-            if (smsSprDbg && i < 2 && (y == 11 || y == 13))
-                LOGI("[SMSDBG] y=%d i=%d ea=%04X sy=%d top=%d sx=%d tile=%d", y, i, ea, sy, top,
-                     vram[xt], vram[(xt + 1) & 0x3FFF]);
-            const int sx = vram[xt] - (realHw && (vdpRegs[0] & 0x08) ? 8 : 0);
-            const u16 tile = realHw ? (u16)vram[(xt + 1) & 0x3FFF]
-                                    : (u16)(vram[(xt + 1) & 0x3FFF] | ((vdpRegs[6] & 0x01) << 8));
-            const int ty = y - top;
-            const u16 sprTile = (sprH == 16) ? (u16)((tile & ~1u) | (ty >= 8 ? 1u : 0u)) : tile; // ★ R1796: 8x16 下半块切 tile+1
+            const int sx = sprList[i].sx;
+            const u16 tile = sprList[i].tile;
+            const u16 sprTile = (sprH == 16) ? (u16)((tile & ~1u) | (ty >= 8 ? 1u : 0u)) : tile;
             const u16 ta = (u16)((sprPat + sprTile * 32 + (ty & 7) * 4) & 0x3FFF);
             const u8 sb0 = vram[ta], sb1 = vram[(ta + 1) & 0x3FFF],
                      sb2 = vram[(ta + 2) & 0x3FFF], sb3 = vram[(ta + 3) & 0x3FFF];
-            for (int px = 0; px < sprW; px++) {
-                const int X = sx + px;
-                if (X < 0 || X >= 256) continue;
+            if ((sb0 | sb1 | sb2 | sb3) == 0) continue;
+            const int px0 = (sx < 0) ? -sx : 0;
+            const int px1 = (sx + sprW > 256) ? (256 - sx) : sprW;
+            for (int px = px0; px < px1; px++) {
                 const int sbit = 7 - (px & 7);
                 const u8 ci = (u8)(((sb0 >> sbit) & 1u) | (((sb1 >> sbit) & 1u) << 1)
                                  | (((sb2 >> sbit) & 1u) << 2) | (((sb3 >> sbit) & 1u) << 3));
                 if (ci) {
                     ++smsWrites;
-                    // ★ R1388：精灵碰撞 —— 两个精灵的不透明像素落到同一点
-                    const u32 mi = (u32)y * 256u + (u32)X;
+                    const u32 mi = rowOff + (u32)(sx + px);
                     if (sprMask[mi]) {
                         status |= 0x20;
                         if (smsSprDbg)
-                            LOGI("[SMSDBG3] 碰撞 y=%d X=%d tile=%d ta=%d ci=%02X", y, X, tile, ta, ci);
+                            LOGI("[SMSDBG3] 碰撞 y=%d X=%d tile=%d ta=%d ci=%02X", y, sx + px, tile, ta, ci);
                     }
                     sprMask[mi] = 1;
                     fbSms[mi] = pal565[16 + ci];    // 精灵调色板 0 号透明

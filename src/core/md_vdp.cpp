@@ -93,7 +93,7 @@ static void RenderPlaneSpanReal(const MD& m, int y, int xStart, int xEnd, u32 ba
         if (colVScr) {
             const int col2 = x >> 4;   // 每 16 像素（2 瓦片）独立垂直滚动（VSRAM 共 80 字节 = 20 列 × 4 字节）
             const u32 vo = (u32)col2 * 4u + (isA ? 0u : 2u);
-            vscr = (vo + 1u < 80u) ? (s16)((m.vsram[vo] << 8) | m.vsram[vo + 1u]) : 0;
+            vscr = (vo + 1u < 80u) ? (s16)((m.VsramRd8(vo) << 8) | m.VsramRd8(vo + 1u)) : 0;
             const int nextCol = (col2 + 1) << 4;
             if (nextCol < colEnd) colEnd = nextCol;
         }

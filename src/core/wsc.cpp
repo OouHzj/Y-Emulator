@@ -682,83 +682,133 @@ void WSC::SndEmit()
     sndTotal++;
 }
 
-// ================= PPU（wstech24 §4）=================
+// ================= PPU（wstech24 §4：4096 色查找表 + 8px 瓦片跨度加速）=================
 void WSC::RenderFrame()
 {
+    // 静态 4096 项 BGR444 → RGB565 查找表，消除每帧 256 次位拼接
+    static bool s_wscLutReady = false;
+    static u16  s_wscBgr444[4096];
+    if (!s_wscLutReady) {
+        for (u32 v = 0; v < 4096u; v++) {
+            const u32 r = (v >> 8) & 0xFu, g = (v >> 4) & 0xFu, b = v & 0xFu;
+            s_wscBgr444[v] = (u16)((((r << 1) | (r >> 3)) << 11) |
+                                   (((g << 2) | (g >> 2)) << 5) |
+                                   ((b << 1) | (b >> 3)));
+        }
+        s_wscLutReady = true;
+    }
     // 调色板 → 565 预转（RAM $FE00；BGR444）
     u16 pal565[16][16];
-    for (int p = 0; p < 16; p++)
+    const u8* palRam = &ram[0xFE00];
+    for (int p = 0; p < 16; p++) {
+        const u8* pr = palRam + p * 32;
         for (int i = 0; i < 16; i++) {
-            u16 v = (u16)(ram[0xFE00 + p * 32 + i * 2] | (ram[0xFE00 + p * 32 + i * 2 + 1] << 8));
-            u32 r = (v >> 8) & 0xF, g = (v >> 4) & 0xF, b = v & 0xF;
-            pal565[p][i] = (u16)(((r << 1) | (r >> 3)) << 11 | (((g << 2) | (g >> 2)) << 5) | ((b << 1) | (b >> 3)));
+            const u16 v = (u16)((pr[i * 2] | (pr[i * 2 + 1] << 8)) & 0x0FFFu);
+            pal565[p][i] = s_wscBgr444[v];
         }
-    u16 back = (io[0x14] & 1) ? pal565[(io[0x01] >> 4) & 0xF][io[0x01] & 0xF] : 0;
-    // ★ R1353：先渲染到临时横屏缓冲，最后按 $60 bit0 决定是否转置。
+    }
+    const u16 back = (io[0x14] & 1) ? pal565[(io[0x01] >> 4) & 0xF][io[0x01] & 0xF] : 0;
     static u16 land[224 * 144];
     for (int i = 0; i < 224 * 144; i++) land[i] = back;
-    if (!(io[0x14] & 1)) {
-        for (int i = 0; i < 224 * 144; i++) land[i] = back;
-        return;
-    }
+    if (!(io[0x14] & 1)) return;
 
-    u8 mode = io[0x60];
-    bool c16 = (mode & 0x80) != 0;                 // 16 色/4 色瓦片
-    // packed16 = bit7&bit5；4 色（含彩色 4 色）统一 packed 半字节；layered(110) 本轮未实现（考卷不含）
-    // 瓦片取址：4 色 = $2000+tile*16；16 色 = bank? $8000+$tile*32 : $4000+tile*32
-    auto TilePix = [&](int tile, int bank, int px, int py) -> int {
-        // 16 色 packed：4bpp 半字节，行距 4B（瓦片 32B）——px 奇=高半字节。
-        // 4 色：GB 式**平面 2bpp**（wstech"tiles like in GameBoy"）——行 2 字节（plane0/plane1），
-        //   瓦片 16B；像素值 = plane0.bit(7-px) | plane1.bit(7-px)<<1。
-        //   ★ R104b 教训：初版当 packed 半字节（行距 4B）⇒ 行 4-7 越界读进下一瓦片，
-        //   空条目(tile0) 假命中色 1 ⇒ 用背景色盖掉下层（探针实证）。
-        if (c16) {
-            u32 a = (bank ? 0x8000u : 0x4000u) + (u32)tile * 32u;
-            u8 by = ram[a + (u32)(py * 4 + (px >> 1))];
-            return (px & 1) ? (by >> 4) : (by & 0xF);
-        }
-        u32 a = 0x2000u + (u32)tile * 16u;
-        int bit = 7 - (px & 7);
-        return ((ram[a + (u32)(py * 2)] >> bit) & 1) | (((ram[a + (u32)(py * 2 + 1)] >> bit) & 1) << 1);
-    };
-    // ---- 层渲染（BG=bit0 / FG=bit1；FG 覆盖 BG）----
+    const u8 mode = io[0x60];
+    const bool c16 = (mode & 0x80) != 0;                 // 16 色/4 色瓦片
+    // ---- 层渲染（BG=bit0 / FG=bit1；8px 瓦片跨度 + 零行快跳）----
     auto Layer = [&](bool fg) {
         if (!(io[0x00] & (fg ? 2 : 1))) return;
-        u16 mapBase = (u16)(((fg ? (io[0x07] >> 4) : (io[0x07])) & 7) << 12);
-        int scx = fg ? io[0x12] : io[0x10], scy = fg ? io[0x13] : io[0x11];
-        for (int sy = 0; sy < 144; sy++)
-            for (int sx = 0; sx < 224; sx++) {
-                int mx = (sx + scx) & 0xFF, my = (sy + scy) & 0xFF;
-                u32 e = (u32)(ram[mapBase + (my >> 3) * 64 + (mx >> 3) * 2] | (ram[mapBase + (my >> 3) * 64 + (mx >> 3) * 2 + 1] << 8));
-                int tile = e & 0x1FF, pal = (e >> 9) & 0xF, bank = (e >> 13) & 1;
-                int px = (mx & 7), py = (my & 7);
-                if ((e >> 14) & 1) px = 7 - px;
-                if ((e >> 15) & 1) py = 7 - py;
-                int ci = TilePix(tile, bank, px, py);
-                if (!ci) continue;                              // color0 透明（WSC）
-                land[sy * 224 + sx] = pal565[pal][ci];
+        const u32 mapBase = (u32)(((fg ? (io[0x07] >> 4) : (io[0x07])) & 7) << 12);
+        const int scx = fg ? io[0x12] : io[0x10];
+        const int scy = fg ? io[0x13] : io[0x11];
+        for (int sy = 0; sy < 144; sy++) {
+            const int my = (sy + scy) & 0xFF;
+            const u32 mapRow = mapBase + (u32)(my >> 3) * 64u;
+            const int py0 = my & 7;
+            u16* const dstRow = &land[sy * 224];
+            int sx = 0;
+            while (sx < 224) {
+                const int mx = (sx + scx) & 0xFF;
+                const int fx0 = mx & 7;
+                int run = 8 - fx0;
+                if (sx + run > 224) run = 224 - sx;
+
+                const u32 ma = mapRow + (u32)(mx >> 3) * 2u;
+                const u16 e = (u16)(ram[ma] | (ram[ma + 1u] << 8));
+                const int tile = e & 0x1FF;
+                const u16* pal = pal565[(e >> 9) & 0xF];
+                const int bank = (e >> 13) & 1;
+                const bool hf = ((e >> 14) & 1) != 0;
+                const int py = ((e >> 15) & 1) ? (7 - py0) : py0;
+
+                if (c16) {
+                    const u32 a = (bank ? 0x8000u : 0x4000u) + (u32)tile * 32u + (u32)(py * 4);
+                    const u8 b0 = ram[a], b1 = ram[a + 1u], b2 = ram[a + 2u], b3 = ram[a + 3u];
+                    if ((b0 | b1 | b2 | b3) != 0) {
+                        const u8 row4[4] = { b0, b1, b2, b3 };
+                        for (int k = 0; k < run; k++) {
+                            const int px = hf ? (7 - (fx0 + k)) : (fx0 + k);
+                            const u8 by = row4[px >> 1];
+                            const int ci = (px & 1) ? (by >> 4) : (by & 0xF);
+                            if (ci) dstRow[sx + k] = pal[ci];
+                        }
+                    }
+                } else {
+                    const u32 a = 0x2000u + (u32)tile * 16u + (u32)(py * 2);
+                    const u8 p0 = ram[a], p1 = ram[a + 1u];
+                    if ((p0 | p1) != 0) {
+                        for (int k = 0; k < run; k++) {
+                            const int px = hf ? (7 - (fx0 + k)) : (fx0 + k);
+                            const int bit = 7 - px;
+                            const int ci = ((p0 >> bit) & 1) | (((p1 >> bit) & 1) << 1);
+                            if (ci) dstRow[sx + k] = pal[ci];
+                        }
+                    }
+                }
+                sx += run;
             }
+        }
     };
-    // ---- 精灵（bit2；表基 = $04<<9；$05 起 $06 止；调色板恒 +8）----
+    // ---- 精灵（bit2；表基 = $04<<9；$05 起 $06 止；调色板恒 +8；预裁切边界）----
     auto Sprites = [&](bool topLayer) {
         if (!(io[0x00] & 4)) return;
-        u16 base = (u16)((io[0x04] << 9) & 0x7FFF);
+        const u16 base = (u16)((io[0x04] << 9) & 0x7FFF);
         for (int i = io[0x05]; i < io[0x06]; i++) {
-            u32 o = (u32)(base + i * 4) & 0xFFFF;
-            u16 w0 = (u16)(ram[o] | (ram[o + 1] << 8));
-            int y = ram[o + 2], x = ram[o + 3];
-            int tile = w0 & 0x1FF, pal = ((w0 >> 9) & 7) + 8;
-            int prio = (w0 >> 13) & 1;
+            const u32 o = (u32)(base + i * 4) & 0xFFFFu;
+            const u16 w0 = (u16)(ram[o] | (ram[o + 1u] << 8));
+            const int prio = (w0 >> 13) & 1;
             if ((bool)prio != topLayer) continue;
-            bool hf = (w0 >> 14) & 1, vf = (w0 >> 15) & 1;
-            for (int py = 0; py < 8; py++) {
-                int sy = y + py; if (sy < 0 || sy >= 144) continue;
-                for (int px = 0; px < 8; px++) {
-                    int sx = x + px; if (sx < 0 || sx >= 224) continue;
-                    int tx = hf ? 7 - px : px, ty = vf ? 7 - py : py;
-                    int ci = TilePix(tile, 0, tx, ty);         // 精灵瓦片 bank0
-                    if (!ci) continue;
-                    land[sy * 224 + sx] = pal565[pal][ci];
+            const int y = ram[o + 2u], x = ram[o + 3u];
+            if (y >= 144 || x >= 224) continue;
+            const int tile = w0 & 0x1FF;
+            const u16* pal = pal565[((w0 >> 9) & 7) + 8];
+            const bool hf = ((w0 >> 14) & 1) != 0;
+            const bool vf = ((w0 >> 15) & 1) != 0;
+            const int pyEnd = (y + 8 > 144) ? (144 - y) : 8;
+            const int pxEnd = (x + 8 > 224) ? (224 - x) : 8;
+            for (int py = 0; py < pyEnd; py++) {
+                const int ty = vf ? (7 - py) : py;
+                u16* const dstRow = &land[(y + py) * 224 + x];
+                if (c16) {
+                    const u32 a = 0x4000u + (u32)tile * 32u + (u32)(ty * 4);
+                    const u8 b0 = ram[a], b1 = ram[a + 1u], b2 = ram[a + 2u], b3 = ram[a + 3u];
+                    if ((b0 | b1 | b2 | b3) == 0) continue;
+                    const u8 row4[4] = { b0, b1, b2, b3 };
+                    for (int px = 0; px < pxEnd; px++) {
+                        const int tx = hf ? (7 - px) : px;
+                        const u8 by = row4[tx >> 1];
+                        const int ci = (tx & 1) ? (by >> 4) : (by & 0xF);
+                        if (ci) dstRow[px] = pal[ci];
+                    }
+                } else {
+                    const u32 a = 0x2000u + (u32)tile * 16u + (u32)(ty * 2);
+                    const u8 p0 = ram[a], p1 = ram[a + 1u];
+                    if ((p0 | p1) == 0) continue;
+                    for (int px = 0; px < pxEnd; px++) {
+                        const int tx = hf ? (7 - px) : px;
+                        const int bit = 7 - tx;
+                        const int ci = ((p0 >> bit) & 1) | (((p1 >> bit) & 1) << 1);
+                        if (ci) dstRow[px] = pal[ci];
+                    }
                 }
             }
         }
@@ -768,12 +818,12 @@ void WSC::RenderFrame()
     Layer(true);       // FG
     Sprites(true);     // 精灵 prio1：最上
 
-    // ★ R1353：按 $60 bit0 决定方向（竖屏 144×224，横屏 224×144）
+    // 按 $60 bit0 决定方向（竖屏 144×224，横屏 224×144）
     if (io[0x60] & 0x01) {
         for (int y = 0; y < 144; y++)
             for (int x = 0; x < 224; x++)
                 fbWsc[(x) * 144 + (143 - y)] = land[y * 224 + x];
     } else {
-        for (int i = 0; i < 224 * 144; i++) fbWsc[i] = land[i];
+        memcpy(fbWsc, land, sizeof(land));
     }
 }

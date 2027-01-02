@@ -301,36 +301,43 @@ void CPS2::RenderLayerLine(int layer, int sy)
     const u32 mapRowBase = 0x6000u + (u32)layer * 0x4000u + (u32)(ty * 64) * 4u;
     u16* const fbRow = fbCps2 + sy * 384;
 
-    // R1829: 2 的幂位运算 + 瓦片跨度缓存，消除每像素除法与 TilePix 重复查找
-    int lastTx = -1;
-    u32 tileRowSubBase = 0;
-    bool hfl = false;
-    int palBase = 0;
-    u32 pySubOff = 0;
-    for (int sx = 0; sx < 384; sx++) {
+    // 8px 子瓦片跨度 + 零块快跳，避免逐像素取址与翻转
+    int sx = 0;
+    while (sx < 384) {
         const int wx = sx + scx + rowAdd;
         const int tx = (wx >> sh) & 63;
-        const int fx = wx & mask;
-        if (tx != lastTx) {
-            lastTx = tx;
-            const u32 e = mapRowBase + (u32)tx * 4u;
-            const u16 code = (u16)((gfxRam[e] << 8) | gfxRam[e + 1]);
-            const u16 attr = (u16)((gfxRam[e + 2] << 8) | gfxRam[e + 3]);
-            palBase = (attr & 0x1F) * 16;
-            hfl = ((attr >> 5) & 1) != 0;
-            const bool vfl = ((attr >> 6) & 1) != 0;
-            const int pyf = vfl ? (mask - fy) : fy;
-            const u32 subY = (u32)(pyf >> 3);
-            tileRowSubBase = ((u32)code << subSqShift) + (subY << subShift);
-            pySubOff = (u32)((pyf & 7) * 4);
+        const int fx0 = wx & mask;
+        const int subFx = fx0 & 7;
+        int run = 8 - subFx;
+        if (sx + run > 384) run = 384 - sx;
+
+        const u32 e = mapRowBase + (u32)tx * 4u;
+        const u16 code = (u16)((gfxRam[e] << 8) | gfxRam[e + 1]);
+        const u16 attr = (u16)((gfxRam[e + 2] << 8) | gfxRam[e + 3]);
+        const int palBase = (attr & 0x1F) * 16;
+        const bool hfl = ((attr >> 5) & 1) != 0;
+        const bool vfl = ((attr >> 6) & 1) != 0;
+        const int pyf = vfl ? (mask - fy) : fy;
+        const u32 subY = (u32)(pyf >> 3);
+        const u32 tileRowSubBase = ((u32)code << subSqShift) + (subY << subShift);
+        const u32 pySubOff = (u32)((pyf & 7) * 4);
+
+        const int pxf0 = hfl ? (mask - fx0) : fx0;
+        const u32 subBase = tileBase + (tileRowSubBase + (u32)(pxf0 >> 3)) * 64u + pySubOff;
+        if (subBase + 3u < sizeof(gfxRam)) {
+            const u8 b0 = gfxRam[subBase], b1 = gfxRam[subBase + 1u],
+                     b2 = gfxRam[subBase + 2u], b3 = gfxRam[subBase + 3u];
+            if ((b0 | b1 | b2 | b3) != 0) {
+                const u8 row4[4] = { b0, b1, b2, b3 };
+                for (int k = 0; k < run; k++) {
+                    const int pxf = hfl ? ((pxf0 - k) & 7) : ((pxf0 + k) & 7);
+                    const u8 b = row4[pxf >> 1];
+                    const u8 ci = ((pxf & 1) == 0) ? (u8)(b >> 4) : (u8)(b & 0x0F);
+                    if (ci) fbRow[sx + k] = pal565[(palBase + ci) & 0xFFF];
+                }
+            }
         }
-        const int pxf = hfl ? (mask - fx) : fx;
-        const u32 off = tileBase + (tileRowSubBase + (u32)(pxf >> 3)) * 64u + pySubOff + (u32)((pxf & 7) >> 1);
-        if (off >= sizeof(gfxRam)) continue;
-        const u8 b = gfxRam[off];
-        const u8 ci = ((pxf & 1) == 0) ? (u8)(b >> 4) : (u8)(b & 0x0F);
-        if (!ci) continue;
-        fbRow[sx] = pal565[(palBase + ci) & 0xFFF];
+        sx += run;
     }
 }
 
@@ -491,19 +498,35 @@ void CPS2::RenderSprites()
         if (bw > 8 || bh > 8) { spritesDropped++; continue; }
 
         bool drew = false;
+        const int sprX = (int)x, sprY = (int)y;
+        const int palBase = pal * 16;
         for (int by = 0; by < bh; by++) {
+            const int baseY = sprY + by * 16;
+            if (baseY >= 224 || baseY + 16 <= 0) continue;
+            const int py0 = (baseY < 0) ? -baseY : 0;
+            const int py1 = (baseY + 16 > 224) ? (224 - baseY) : 16;
             for (int bx = 0; bx < bw; bx++) {
-                const u32 t = (u32)code + (u32)by * (u32)bw + (u32)bx;
-                for (int py = 0; py < 16; py++) {
-                    for (int px = 0; px < 16; px++) {
-                        const int sx = (int)x + bx * 16 + px;
-                        const int sy = (int)y + by * 16 + py;
-                        if (sx < 0 || sx >= 384 || sy < 0 || sy >= 224) continue;
-                        const int pxf = hfl ? 15 - px : px;
-                        const int pyf = vfl ? 15 - py : py;
-                        const u8 ci = SpriteTilePix((u16)t, pxf, pyf);   // R1302d: 独立瓦片区
+                const int baseX = sprX + bx * 16;
+                if (baseX >= 384 || baseX + 16 <= 0) continue;
+                const int px0 = (baseX < 0) ? -baseX : 0;
+                const int px1 = (baseX + 16 > 384) ? (384 - baseX) : 16;
+                const u32 t = ((u32)code + (u32)by * (u32)bw + (u32)bx) & 0xFFFFu;
+                const u32 tileBase4 = 0x20000u + t * 256u;
+                for (int py = py0; py < py1; py++) {
+                    const int pyf = vfl ? (15 - py) : py;
+                    const u32 rowBase = tileBase4 + (u32)(pyf >> 3) * 128u + (u32)((pyf & 7) * 4);
+                    if (rowBase + 67u >= sizeof(gfxRam)) continue;
+                    const u8* subL = &gfxRam[rowBase];
+                    const u8* subR = &gfxRam[rowBase + 64u];
+                    if ((subL[0] | subL[1] | subL[2] | subL[3] |
+                         subR[0] | subR[1] | subR[2] | subR[3]) == 0) continue;
+                    u16* const fbRow = &fbCps2[(baseY + py) * 384 + baseX];
+                    for (int px = px0; px < px1; px++) {
+                        const int pxf = hfl ? (15 - px) : px;
+                        const u8 b = ((pxf & 8) ? subR : subL)[(pxf & 7) >> 1];
+                        const u8 ci = ((pxf & 1) == 0) ? (u8)(b >> 4) : (u8)(b & 0x0F);
                         if (!ci) continue;
-                        fbCps2[sy * 384 + sx] = pal565[(pal * 16 + ci) & 0xFFF];
+                        fbRow[px] = pal565[(palBase + ci) & 0xFFF];
                         drew = true;
                     }
                 }

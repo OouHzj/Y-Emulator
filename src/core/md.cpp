@@ -63,11 +63,26 @@ static u8 s_mdIoCtrl[3] = { 0, 0, 0 };
 // R1891: Z80 9-bit 串行 ROM Bank 移位寄存器 ($6000/$A06000) 文件级静态锁存（零新增 struct MD 字段）
 static const MD* s_mdBankOwner = nullptr;
 static u16       s_mdZ80Bank9  = 0;
+// 80 字节真机 VSRAM 高半区（字节 40..79，零新增 struct MD 字段，避免越界访问 vsram[40]）
+static u8        s_mdVsramHi[40] = {};
 static inline void MdBankEnsureOwner(const MD* m) {
     if (s_mdBankOwner != m) { s_mdBankOwner = m; s_mdZ80Bank9 = 0; }
 }
 static inline bool IsRealMdRom(const MD* m) {
     return m != nullptr && m->rom.size() > 32768u;
+}
+
+u8 MD::VsramRd8(u32 off) const
+{
+    if (off < 40u) return vsram[off];
+    if (off < 80u) return s_mdVsramHi[off - 40u];
+    return 0u;
+}
+
+void MD::VsramWr8(u32 off, u8 v)
+{
+    if (off < 40u) vsram[off] = v;
+    else if (off < 80u) s_mdVsramHi[off - 40u] = v;
 }
 
 u8 MD::Rd8(u32 a)
@@ -289,8 +304,9 @@ void MD::DmaRun()
                 cram[(vdpAddr + 1) & 0x7F] = lo;
                 vdpAddr = (vdpAddr + inc) & 0x7F;
             } else if (dstCode == 2) {           // VSRAM (80B)
-                vsram[vdpAddr & 0x4F] = hi;
-                vsram[(vdpAddr + 1) & 0x4F] = lo;
+                const u32 a0 = (u32)vdpAddr & 0x7Fu;
+                if (a0 < 80u) VsramWr8(a0, hi);
+                if (a0 + 1u < 80u) VsramWr8(a0 + 1u, lo);
                 vdpAddr = (vdpAddr + inc) & 0x7F;
             }
         }
@@ -337,8 +353,12 @@ void MD::VdpWr(u32 port, u16 v)
         switch (MdVdpTarget(vdpCode)) {
             case 0: if (vdpAddr < 0x10000) { vram[vdpAddr] = (u8)(v >> 8); vram[(vdpAddr + 1) & 0xFFFF] = (u8)v; } vdpAddr = (vdpAddr + inc) & 0xFFFF; break;
             case 1: cram[vdpAddr & 0x7F] = (u8)(v >> 8); cram[(vdpAddr + 1) & 0x7F] = (u8)v; vdpAddr = (vdpAddr + inc) & 0x7F; break;
-            case 2: if (vdpAddr < 0x50) { vsram[vdpAddr] = (u8)(v >> 8); vsram[(vdpAddr + 1) & 0x4F] = (u8)v; }
-                    vdpAddr = (vdpAddr + inc) & 0x7F; break;
+            case 2: {
+                const u32 a0 = (u32)vdpAddr & 0x7Fu;
+                if (a0 < 80u) VsramWr8(a0, (u8)(v >> 8));
+                if (a0 + 1u < 80u) VsramWr8(a0 + 1u, (u8)v);
+                vdpAddr = (vdpAddr + inc) & 0x7F;
+            } break;
             case 3: { u32 ho = (u32)(vdpAddr & 0x7F); hsram[ho] = (u8)(v >> 8); hsram[(ho + 1) & 0x7F] = (u8)v;
                     vdpAddr = (vdpAddr + inc) & 0x7F; } break;
             default: vdpAddr = (vdpAddr + inc) & 0xFFFF; break;
@@ -395,6 +415,21 @@ u16 MD::VdpRd(u32 port)
     if (port & 4) {                              // R1855: $C00004/$C00006 均为控制/状态口（与 VdpWr 一致）
         vdpPending = 0;
         return (u16)(0x3600 | (scanline >= 224 ? 8 : 0) | (dot >= 320 ? 4 : 0));
+    }
+    if (rom.size() > 32768u) {
+        const u32 inc = (vdpRegs[15] & 0xFF) ? (u32)(vdpRegs[15] & 0xFF) : 2u;
+        const u8 cd = (u8)(vdpCode & 0x0F);
+        if (cd == 4) {
+            const u32 a0 = (u32)vdpAddr & 0x7Fu;
+            const u16 v = (a0 + 1u < 80u) ? (u16)((VsramRd8(a0) << 8) | VsramRd8(a0 + 1u)) : 0u;
+            vdpAddr = (vdpAddr + inc) & 0x7F;
+            return v;
+        }
+        if (cd == 8) {
+            const u16 v = (u16)((cram[vdpAddr & 0x7F] << 8) | cram[(vdpAddr + 1) & 0x7F]);
+            vdpAddr = (vdpAddr + inc) & 0x7F;
+            return v;
+        }
     }
     if (vdpAddr < 0x10000) {
         u16 v = (u16)((vram[vdpAddr] << 8) | vram[(vdpAddr + 1) & 0xFFFF]);
@@ -657,6 +692,7 @@ void MD::Reset()
     memset(vram, 0, sizeof(vram));
     memset(cram, 0, sizeof(cram));
     memset(vsram, 0, sizeof(vsram));
+    memset(s_mdVsramHi, 0, sizeof(s_mdVsramHi));
     memset(hsram, 0, sizeof(hsram));
     memset(vdpRegs, 0, sizeof(vdpRegs));
     vdpAddr = vdpCode = vdpPending = 0;

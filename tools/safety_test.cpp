@@ -17,6 +17,7 @@
 #include "core/nds.h"
 #include "core/nds_hw3d.h"
 #include "core/psx.h"
+#include "core/psx_cd.h"
 #include "core/psx_gpu.h"
 #include "core/psx_spu.h"
 #include "core/retro_hd.h"
@@ -1131,15 +1132,17 @@ void CheckMdNesCps1Upgrades()
             md->vram[a1] = 0x00; md->vram[a1 + 1] = 0x02;
         }
         // 2-cell VSRAM: col 0 (x=0..15) vscr=0 (sees tile 1), col 1 (x=16..31) vscr=8 (sees tile 2)
-        md->vsram[0] = 0x00; md->vsram[1] = 0x00;
-        md->vsram[4] = 0x00; md->vsram[5] = 0x08;
+        // Plus high column 12 (vo=48 >= 40) via VsramWr8 to verify full 80-byte VSRAM without UB!
+        md->VsramWr8(0, 0x00); md->VsramWr8(1, 0x00);
+        md->VsramWr8(4, 0x00); md->VsramWr8(5, 0x08);
+        md->VsramWr8(48, 0x00); md->VsramWr8(49, 0x08);
 
         // Sprites @ 0xF000:
-        //   Spr 0: X=64 (raw 192), Y=0 (raw 128), 8x8, tile 2 (red, high prio), link=1
-        //   Spr 1: X=64 (raw 192), Y=0 (raw 128), 8x8, tile 3 (green, high prio), link=2  -> must lose to Spr 0!
-        //   Spr 2: X=0 (raw 0),    Y=0 (raw 128), 8x8, link=3                             -> hardware mask stops Spr 3!
-        //   Spr 3: X=80 (raw 208), Y=0 (raw 128), 8x8, tile 3 (green, high prio), link=0  -> must be masked!
-        //   Wait: put HL operator sprite at X=0..7 BEFORE mask so x=4 is highlighted!
+        //   Spr 0: HL operator at X=0..7
+        //   Spr 1: X=64 (raw 192), Y=0 (raw 128), 8x8, tile 2 (red, high prio), link=2
+        //   Spr 2: X=64 (raw 192), Y=0 (raw 128), 8x8, tile 3 (green, high prio), link=3 -> loses to Spr 1
+        //   Spr 3: X=0 (raw 0),    Y=0 (raw 128), 8x8, link=4                            -> hardware mask
+        //   Spr 4: X=80 (raw 208), Y=0 (raw 128), 8x8, tile 3 (green, high prio), link=0 -> masked!
         auto writeSpr = [&](int idx, int rawY, int link, u16 w2, int rawX) {
             const u32 o = 0xF000u + (u32)idx * 8u;
             md->vram[o + 0] = (u8)(rawY >> 8); md->vram[o + 1] = (u8)(rawY & 0xFF);
@@ -1157,10 +1160,58 @@ void CheckMdNesCps1Upgrades()
         const u16 pxCol0Hl   = md->fbMd[4];     // low-prio white shadowed then highlighted -> normal white (0xFFFF)
         const u16 pxCol0Sh   = md->fbMd[10];    // low-prio white shadowed (< normal)
         const u16 pxCol1Sh   = md->fbMd[20];    // col 1 scrolled by +8 -> red shadowed (different from col 0!)
+        const u16 pxCol12Sh  = md->fbMd[196];   // col 12 (vo=48) scrolled by +8 -> red shadowed (matches col 1!)
         const u16 pxSprWin   = md->fbMd[66];    // Spr 1 red (0xF800) beats Spr 2 green
         const u16 pxMasked   = md->fbMd[82];    // Spr 4 masked -> shows shadowed white (same as pxCol0Sh)
-        Check("MD VDP 2-cell VScroll, Shadow/Highlight & Sprite Priority/X==0 mask work accurately",
-              pxCol0Hl > pxCol0Sh && pxCol1Sh != pxCol0Sh && pxSprWin == 0xF800u && pxMasked == pxCol0Sh);
+        Check("MD VDP 80B 2-cell VScroll (incl. col 12), Shadow/Highlight & Sprite Priority/X==0 mask",
+              pxCol0Hl > pxCol0Sh && pxCol1Sh != pxCol0Sh && pxCol12Sh == pxCol1Sh &&
+              pxSprWin == 0xF800u && pxMasked == pxCol0Sh);
+    }
+
+    // 4. PS1 CD-ROM extended commands (GetlocL, GetlocP, Setfilter, Mute/Demute, ReadTOC) & multi-sector stream
+    {
+        g_cd.Reset();
+        std::vector<u8> disc(3u * 2048u, 0u);
+        for (int s = 0; s < 3; ++s) {
+            disc[(size_t)s * 2048u + 0] = (u8)(0xA0 + s);
+            disc[(size_t)s * 2048u + 2047] = (u8)(0x50 + s);
+        }
+        g_cd.SetImage(disc.data(), disc.size());
+        // Setfilter(2, 5) + Mute + Demute + ReadTOC
+        g_cd.RegWr(2, 0x02); g_cd.RegWr(2, 0x05); g_cd.RegWr(1, 0x0D); g_cd.Tick(200);
+        const u8 filtSt = g_cd.RegRd(1);
+        g_cd.RegWr(3, 0x07); (void)g_cd.RegRd(3);
+        g_cd.RegWr(1, 0x0B); g_cd.Tick(200); g_cd.RegWr(3, 0x07); (void)g_cd.RegRd(3);
+        g_cd.RegWr(1, 0x0C); g_cd.Tick(200); g_cd.RegWr(3, 0x07); (void)g_cd.RegRd(3);
+        g_cd.RegWr(1, 0x1E); g_cd.Tick(200); const u8 tocSt = g_cd.RegRd(1);
+        g_cd.RegWr(3, 0x07); (void)g_cd.RegRd(3);
+        // Setloc(00:02:00 -> LBA 0) + ReadN -> drain sector 0 -> stream sector 1 automatically!
+        g_cd.RegWr(2, 0x00); g_cd.RegWr(2, 0x02); g_cd.RegWr(2, 0x00); g_cd.RegWr(1, 0x02);
+        g_cd.Tick(200); g_cd.RegWr(3, 0x07); (void)g_cd.RegRd(3);
+        g_cd.RegWr(1, 0x06); g_cd.Tick(200);
+        const u8 s0First = Cd::ReadDataByte();
+        u8 s0Last = 0;
+        for (int i = 1; i < 2048; ++i) s0Last = Cd::ReadDataByte();
+        g_cd.RegWr(3, 0x07); (void)g_cd.RegRd(3);
+        // Advance cycles for automatic multi-sector INT1 prefetch of sector 1
+        g_cd.Tick(10000);
+        const bool int1Fired = g_cd.irqPending && (g_cd.irq == 1);
+        const u8 s1First = Cd::ReadDataByte();
+        // GetlocL & GetlocP reflect LBA 1 (00:02:01) & filter (2, 5)
+        g_cd.RegWr(3, 0x07); (void)g_cd.RegRd(3);
+        g_cd.RegWr(1, 0x10); g_cd.Tick(200);
+        const u8 glAmm = g_cd.RegRd(1), glAss = g_cd.RegRd(1), glAff = g_cd.RegRd(1);
+        (void)g_cd.RegRd(1);
+        const u8 glFile = g_cd.RegRd(1), glChan = g_cd.RegRd(1);
+        g_cd.RegWr(3, 0x07); (void)g_cd.RegRd(3);
+        g_cd.RegWr(1, 0x11); g_cd.Tick(200);
+        const u8 gpTrk = g_cd.RegRd(1), gpIdx = g_cd.RegRd(1);
+        (void)g_cd.RegRd(1); (void)g_cd.RegRd(1); const u8 gpRff = g_cd.RegRd(1);
+        Check("PS1 CD-ROM GetlocL/GetlocP/Setfilter/ReadTOC and continuous multi-sector streaming",
+              filtSt == 0x02u && tocSt == 0x02u && s0First == 0xA0u && s0Last == 0x50u &&
+              int1Fired && s1First == 0xA1u &&
+              glAmm == 0x00u && glAss == 0x02u && glAff == 0x01u && glFile == 0x02u && glChan == 0x05u &&
+              gpTrk == 0x01u && gpIdx == 0x01u && gpRff == 0x01u);
     }
 
     // 2. NES 5 new classic mappers (7 AxROM, 9 MMC2 FD/FE latch, 11 Color Dreams, 66 GxROM, 69 Sunsoft FME-7 + IRQ)

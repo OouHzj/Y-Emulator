@@ -558,6 +558,8 @@ public:
     void Wr32(u32 a, u32 v);
     void VdpWr(u32 port, u16 v);               // $C00000-FF（数据/控制）
     u16  VdpRd(u32 port);
+    u8   VsramRd8(u32 off) const;              // 80 字节真机 VSRAM 读（0..39 走 vsram[]，40..79 走静态扩展，零新增字段）
+    void VsramWr8(u32 off, u8 v);              // 80 字节真机 VSRAM 写
     void VdpPump();                            // 每行推进（R94 全渲染；R93 状态机）
     u8   Z80Read(u16 a);                       // ★ 第 95 轮：Z80 侧总线（RAM/音源/bank 窗）
     void Z80Write(u16 a, u8 v);
