@@ -1416,6 +1416,97 @@ void CheckPspCore()
 
     Check("PSP self-developed core (PBP/ELF/NID, MIPS32r2, GE 480x272, sceAudio, SaveState)",
           gfxAndAudioOk && expOk && impOk && saveOk && loadOk && rejOk);
+
+    // 2. PSP VFPU vector math (VIIM / VADD.Q / VDOT.Q / SV.S), GE Swizzled CLUT8 Texture + Alpha Blend, & HLE Multi-Thread+Sema
+    {
+        auto p2 = std::make_unique<PSP>();
+        p2->Reset();
+        p2->romMeta.loaded = true;
+        // 2a. VFPU test: put (2,3,4,5) in C000 & (10,20,30,40) in C010 -> VDOT.Q S020, C000, C010 -> 20+60+120+200 = 400.0f
+        const u32 vfpuCode = 0x08820000u;
+        p2->cpu.vfpu[0] = 2.0f; p2->cpu.vfpu[1] = 3.0f; p2->cpu.vfpu[2] = 4.0f; p2->cpu.vfpu[3] = 5.0f;
+        p2->cpu.vfpu[4] = 10.0f; p2->cpu.vfpu[5] = 20.0f; p2->cpu.vfpu[6] = 30.0f; p2->cpu.vfpu[7] = 40.0f;
+        // VDOT.Q: op=0x19, fn=1 (bit23=1), sz=4 (bit15=1,bit7=1), vt=1(C010), vs=0(C000), vd=2(S020)
+        // SV.S S020, 0($t0) -> 0x08820100
+        p2->Wr32(vfpuCode + 0u, (0x19u << 26) | (1u << 23) | (1u << 16) | (1u << 15) | (0u << 8) | (1u << 7) | 2u);
+        p2->Wr32(vfpuCode + 4u, (0x3Au << 26) | (8u << 21) | (2u << 16)); // SV.S S020, 0($t0)
+        p2->Wr32(vfpuCode + 8u, 0x0000000Du); // BREAK
+        p2->cpu.r[8] = 0x08820100u;
+        p2->cpu.pc = vfpuCode; p2->cpu.nextPc = vfpuCode + 4u;
+        p2->cpu.halted = false;
+        p2->kern.threads[0].state = PSP::TH_READY;
+        p2->kern.curThread = 0;
+        p2->RunFrame();
+        float dotOut = 0.0f;
+        const u32 dotBits = p2->Rd32(0x08820100u);
+        std::memcpy(&dotOut, &dotBits, sizeof(dotOut));
+        const bool vfpuOk = (dotOut > 399.5f && dotOut < 400.5f);
+
+        // 2b. GE Swizzled T8 CLUT Texture + 50% Alpha Blend over pure red backdrop
+        // CLUT @ 0x08830000: index 5 = semi-transparent pure blue (R=0,G=0,B=255,A=128 -> 0x80FF0000)
+        p2->Wr32(0x08830000u + 5u * 4u, 0x80FF0000u);
+        // 16x8 Swizzled T8 texture @ 0x08831000: filled with palette index 5
+        for (u32 i = 0; i < 128u; ++i) p2->Wr8(0x08831000u + i, 5u);
+        // Backdrop vertex (0,0)-(32,32) pure red (0xFF0000FF) @ 0x08832000 (12B/vert: col8888 + pos s16)
+        p2->Wr32(0x08832000u, 0xFF0000FFu); p2->Wr32(0x08832004u, 0u); p2->Wr32(0x08832008u, 0u);
+        p2->Wr32(0x0883200Cu, 0xFF0000FFu); p2->Wr32(0x08832010u, (32u << 16) | 32u); p2->Wr32(0x08832014u, 0u);
+        // Textured sprite vertex (0,0)-(16,8) UV (0,0)-(16,8) @ 0x08832040 (16B/vert: uv s16 + col8888 + pos s16)
+        p2->Wr32(0x08832040u, 0u); p2->Wr32(0x08832044u, 0xFFFFFFFFu); p2->Wr32(0x08832048u, 0u); p2->Wr32(0x0883204Cu, 0u);
+        p2->Wr32(0x08832050u, (8u << 16) | 16u); p2->Wr32(0x08832054u, 0xFFFFFFFFu); p2->Wr32(0x08832058u, (8u << 16) | 16u); p2->Wr32(0x0883205Cu, 0u);
+        const u32 dl = 0x08833000u;
+        const u32 cmds[] = {
+            0x9C000000u, 0x9D000200u, 0xD2000003u, // FBP=0, FBW=512, PSM=RGBA8888
+            0xD4000000u, 0xD5000000u | (271u << 10) | 479u,
+            0x10080000u, 0x1280011Cu, 0xD3000101u, 0x01832000u, 0x04060002u, 0xD3000000u, // Clear red
+            0xB0830000u, 0xB1080000u, 0xC500FF03u, 0xC4000004u, // CLUT8888 mask=0xFF load 32 colors
+            0xA0831000u, 0xA8080010u, 0xB8000304u, 0xC2000001u, 0xC3000005u, // TBP, TBW=16, 16x8, Swizzle=1, T8
+            0xC9000103u, 0x1E000001u, 0x21000001u, 0xDF000000u, // TFUNC=Replace+TexAlpha, TME=1, ABE=1
+            0x1280011Eu, 0x01832040u, 0x04060002u, // VTYPE: Through+UV s16+Col8888+Pos s16
+            0x0F000000u, 0x0C000000u
+        };
+        for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); ++i) p2->Wr32(dl + (u32)i * 4u, cmds[i]);
+        p2->ExecuteGeList(dl, 0u);
+        // Pixel (4,4) should be 50/50 blend of red(255,0,0) + blue(0,0,255,a=128) => R~127, G=0, B~128!
+        const u32 blended = p2->Rd32(0x04000000u + (4u * 512u + 4u) * 4u);
+        const u8 br = (u8)(blended & 0xFFu), bg = (u8)((blended >> 8) & 0xFFu), bb = (u8)((blended >> 16) & 0xFFu);
+        const bool texBlendOk = (br >= 115 && br <= 140 && bg == 0 && bb >= 115 && bb <= 140);
+
+        // 2c. HLE Multi-Thread + Semaphore wakeup test
+        p2->Reset();
+        p2->romMeta.loaded = true;
+        // Worker @ 0x08840100: WaitSema($a0=semaUid, $a1=1) -> write 0xCAFEBABE to 0x08840200 -> ExitThread
+        const u32 mainAddr = 0x08840000u, workAddr = 0x08840100u, flagAddr = 0x08840200u;
+        // Main: CreateSema(0,0,0,1) -> $s0; CreateThread(0, workAddr, 16, 4096) -> $s1; StartThread($s1, 0, 0);
+        //       SignalSema($s0, 1); DelayThread(20000); BREAK
+        auto putCode = [&](u32 addr, const std::vector<u32>& ws) {
+            for (size_t i = 0; i < ws.size(); ++i) p2->Wr32(addr + (u32)i * 4u, ws[i]);
+        };
+        auto sysc = [](u32 id) { return 0x0000000Cu | (id << 6); };
+        putCode(mainAddr, {
+            0x24040000u, 0x24050000u, 0x24060000u, 0x24070001u, sysc(0x59u), // CreateSema(0,0,0,1) -> v0
+            0x00408021u,                                                     // move $s0, $v0
+            0x3C050884u, 0x34A50100u, 0x24060010u, 0x24071000u, sysc(0x50u), // CreateThread(workAddr, prio=16)
+            0x00408821u,                                                     // move $s1, $v0
+            0x3C080884u, 0xAD100204u,                                        // store semaUid @ 0x08840204
+            0x02202021u, 0x24050000u, 0x24060000u, sysc(0x51u),              // StartThread($s1, 0, 0)
+            0x02002021u, 0x24050001u, sysc(0x5Au),                           // SignalSema($s0, 1)
+            0x24044E20u, sysc(0x53u),                                        // DelayThread(20000) -> yields to worker!
+            0x0000000Du                                                      // BREAK
+        });
+        putCode(workAddr, {
+            0x3C080884u, 0x8D040204u, 0x24050001u, sysc(0x5Bu),              // WaitSema(semaUid, 1)
+            0x3C09CAFEu, 0x3529BABEu, 0x3C080884u, 0xAD090200u,              // *0x08840200 = 0xCAFEBABE
+            sysc(0x52u)                                                      // ExitThread
+        });
+        p2->cpu.pc = mainAddr; p2->cpu.nextPc = mainAddr + 4u;
+        p2->cpu.r[29] = 0x09FFF000u; p2->cpu.halted = false;
+        p2->kern.threads[0].state = PSP::TH_READY; p2->kern.threads[0].prio = 32; p2->kern.curThread = 0;
+        p2->RunFrame(); p2->RunFrame();
+        const bool threadOk = (p2->Rd32(flagAddr) == 0xCAFEBABEu);
+
+        Check("PSP VFPU (VDOT.Q/SV.S), GE Swizzled CLUT8 Texture+Alpha Blend, and HLE Multi-Thread+Sema",
+              vfpuOk && texBlendOk && threadOk);
+    }
 }
 
 void CheckAudioDspEdgeCases()
