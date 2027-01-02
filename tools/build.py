@@ -131,6 +131,7 @@ SOURCES = [
     "src/core/cps2.cpp",           # R1296: CPS2 加密检测骨架
     "src/core/ngp.cpp",            # 自研 Neo Geo Pocket / Color（TLCS-900H + Z80 + K2GE + T6W28）
     "src/core/vb.cpp",             # 自研 Nintendo Virtual Boy（NEC V810 + VIP 3D + VSU）
+    "src/core/psp.cpp",            # 自研 Sony PlayStation Portable（MIPS32r2 Allegrex + GE + HLE）
     "src/core/core_registry.cpp",  # R1306: 核 id 唯一数据源
     "src/core/cps2_exam.cpp",      # R1296: CPS2 考卷
     "src/core/neogeo_exam.cpp",    # R1286: NeoGeo 考卷

@@ -67,7 +67,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
     private static final String[] EXTS = {
             ".nds", ".srl", ".gba", ".gb", ".gbc", ".nes", ".fds",
             ".md", ".gen", ".smd", ".bin", ".sfc", ".smc", ".pce", ".tg16",
-            ".ws", ".wsc", ".ngp", ".ngc", ".vb", ".vboy", ".n64", ".z64", ".v64", ".com", ".exe",
+            ".ws", ".wsc", ".ngp", ".ngc", ".vb", ".vboy", ".elf", ".prx", ".psp", ".pbp", ".n64", ".z64", ".v64", ".com", ".exe",
             ".psx", ".ps-exe", ".iso", ".cue", ".ss", ".sat",
             ".cps", ".cps1", ".cps2", ".sms", ".gg", ".msx", ".rom",
             ".z80", ".sna", ".tap", ".neo", ".jar", ".prg", ".cia", ".zip", ".7z", ".cso", ".chd", ".m3u"

@@ -6,7 +6,7 @@
 
 <p>
   <strong>Cross-Platform C++20 Multi-System Retro Game Emulator</strong><br />
-  <sub>Unified Multi-Core Architecture (18 Classic Systems + J2ME) · Native Windows &amp; Android Frontends · NDS HD 2.0 External 2K Engine</sub>
+  <sub>Unified Multi-Core Architecture (21 Classic Systems + J2ME) · Native Windows &amp; Android Frontends · NDS HD 2.0 External 2K Engine</sub>
 </p>
 
 <p>
@@ -22,7 +22,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-10B981?style=for-the-badge" alt="License GPL-3.0" /></a>
   <a href="https://github.com/OouHzj/Y-Emulator/releases"><img src="https://img.shields.io/badge/Release-v1.4.0-0EA5E9?style=for-the-badge" alt="Release v1.4.0" /></a>
   <a href="https://github.com/OouHzj/Y-Emulator/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/OouHzj/Y-Emulator/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI Status" /></a>
-  <img src="https://img.shields.io/badge/Cores-18_%2B_J2ME-14B8A6?style=for-the-badge" alt="18 Cores + J2ME" />
+  <img src="https://img.shields.io/badge/Cores-21_%2B_J2ME-14B8A6?style=for-the-badge" alt="21 Cores + J2ME" />
   <img src="https://img.shields.io/badge/C%2B%2B20-Win64_%7C_Android_%7C_Linux-1F2937?style=for-the-badge" alt="Platforms" />
 </p>
 
@@ -43,12 +43,12 @@
 **Y-Emulator** (**Y**) is a cross-platform C++20 multi-system retro emulator engineered around a shared core interface (`IEmulatorCore` / `yeng`) powering native Windows x64, Android, and Linux/macOS CLI builds. Most emulation cores, audio DSP, and both native UI shells are original code written for this project, while Motorola 68000 CPU emulation, YM2151 FM audio, and 68k FPU floating-point arithmetic integrate well-known open-source components (see [Third-Party Components](#-third-party-components--licensing) below).
 
 Key features:
-- 🎮 **Unified Multi-System Engine (18 Cores + J2ME)**: Covers NDS, GBA, GB/GBC, NES, SNES/SFC, Mega Drive, PS1, Saturn, N64, PCE, WSC, SMS, CPS1, CPS2, NeoGeo, MSX, ZX Spectrum, DOS, and J2ME (MIDP). See [docs/CORE_VERDICTS.md](docs/CORE_VERDICTS.md) for honest maturity levels and known boundaries.
+- 🎮 **Unified Multi-System Engine (21 Cores + J2ME)**: Covers NDS, GBA, GB/GBC, NES, SNES/SFC, Mega Drive, PS1, Saturn, N64, PCE, WSC, SMS/GG, CPS1, CPS2, NeoGeo, MSX, ZX Spectrum, DOS, **Neo Geo Pocket / Color (NGPC)**, **Virtual Boy (VB)**, **PlayStation Portable (PSP)**, and J2ME (MIDP). The three newest cores (`ngp`, `vb`, `psp`) are 100% original C++20 implementations verified on bundled open-source homebrew fixtures (not claiming broad commercial game compatibility). See [docs/CORE_VERDICTS.md](docs/CORE_VERDICTS.md) for honest maturity levels and known boundaries.
 - 🎨 **NDS HD 2.0 External 2K Texture Engine**: Non-invasive display-layer replacement supporting 1×–6× (`1536×1152` per screen), BG0–3 (including 256-color extended palettes) + OAM sprites, 16K paged atlases (`atlas.txt`), strict ROM fingerprint isolation, write-epoch key caching, and zero-redundancy 2D skip. **Original ROMs, native VRAM, and save states remain completely untouched.**
 - 🖥️ **Modern Win64 Desktop Frontend**: Native Win32 + GDI+ dark-emerald library with native drag-and-drop import, in-place multi-ROM import, instant search, platform filters, favorites & tags, read-only 2K atlas detection, translucent in-game HUD with live HD hit rate, unified all-core battery persistence, XInput controllers, rewind, save states, NDS mic/lid/RTC hotkeys, and built-in Action Replay cheat engine + memory scanner.
 - 🐧 **Playable Linux / macOS SDL2 Desktop Frontend & CLI**: Complete SDL2 windowing, 48 kHz audio, NDS dual-screen layouts & mouse touch, GameController hotplug, archive resolution, save states, rewind, and NDS HD 2.0, alongside headless `ycore-cli`.
 - 📱 **Native Android Frontend**: 36 pure-Java UI modules + JNI + OpenGL ES shaders (Sharp Bilinear / CRT / LCD / Vibrant) + low-latency AAudio, per-core adaptive virtual controls, free dual-screen layout dragging, zero-permission software mic blow, offline cheat support, and **automatic 2K pack loading on game start**.
-- 🧪 **Reproducible 4-Job Verification & Sanitizers**: CMake, CTest, and [`tools/ci_report.py`](tools/ci_report.py) run on Linux (real SDL2), Linux ASan + UBSan, Windows MinGW-w64, and Android 3-ABI NDK CI — covering 19 bundled fixtures across 17 cores (including NDS dual-screen & input checks), **124** safety & hardware regression checks, Windows 14-suite self-checks, and APK permission whitelist validation.
+- 🧪 **Reproducible 4-Job Verification & Sanitizers**: CMake, CTest, and [`tools/ci_report.py`](tools/ci_report.py) run on Linux (real SDL2), Linux ASan + UBSan, Windows MinGW-w64, and Android 3-ABI NDK CI — covering 22 bundled open-source fixtures across 20 cores (including NDS dual-screen/input, NGPC, VB, and PSP), **131** safety & hardware regression checks, Windows 14-suite self-checks, and APK permission whitelist validation.
 - 🔒 **Offline & Privacy-First**: Zero telemetry, zero analytics, zero network calls, and documented local sandbox boundaries in [`SECURITY.md`](SECURITY.md).
 
 ---
@@ -118,8 +118,8 @@ Passing minimal open-source fixtures in a clean clone proves build health, core 
 
 - **Executed & Reproducible in Clean-Clone CI (`PASS / FAIL`)**:
   - `ycore-cli --selftest` & real SDL2 `ycore-sdl` build (Linux & Windows)
-  - [`ycore-safety-test`](tools/safety_test.cpp) runs **108 checks** across Linux, **ASan + UBSan**, and Windows — covering malformed ROMs and archives, DOS sandbox isolation, all-core battery reset/isolation, PS1/GB/GBA/SFC/NDS hardware fixes, cross-session rewind, dual-screen scaling, and AudioDsp edge cases
-  - **17 bundled open-source fixtures** with deterministic screen hash verification (Linux, ASan + UBSan, & Windows)
+  - [`ycore-safety-test`](tools/safety_test.cpp) runs **131 checks** across Linux, **ASan + UBSan**, and Windows — covering malformed ROMs and archives, DOS sandbox isolation, all-core battery reset/isolation, PS1/GB/GBA/SFC/NDS/MD/NES/CPS1 hardware regressions, self-developed NGP/VB/PSP verification, cross-session rewind, dual-screen scaling, and AudioDsp edge cases
+  - **22 bundled open-source fixtures across 20 cores** with deterministic screen hash verification (Linux, ASan + UBSan, & Windows)
   - **Android 3-ABI NDK Debug APK build & whitelist verification** (`arm64-v8a` / `armeabi-v7a` / `x86_64`, `ubuntu-latest` CI)
   - `hmds.exe --selfcheck`: **14 ROM-free suites (688 assertions)** (Windows)
   - `tools/nds_hd_check.py`: **6 NDS HD 2.0 pixel/atlas parity & fallback suites** (Windows)

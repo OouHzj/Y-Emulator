@@ -18,6 +18,7 @@
 #include "core/nds_hw3d.h"
 #include "core/ngp.h"
 #include "core/vb.h"
+#include "core/psp.h"
 #include "core/psx.h"
 #include "core/psx_cd.h"
 #include "core/psx_gpu.h"
@@ -1373,6 +1374,50 @@ void CheckVbCore()
           gfxAndAudioOk && cyanPx > 40000 && expOk && impOk && saveOk && loadOk && rejOk);
 }
 
+void CheckPspCore()
+{
+    const std::string romPath = "samples/psp-demo.pbp";
+    if (!fs::exists(romPath)) return;
+
+    const bool detectOk = PSP::LooksLikePspFile(romPath);
+    auto psp = std::make_unique<PSP>();
+    std::string err;
+    const bool loaded = psp->LoadROM(romPath, err);
+    const bool titleOk = (psp->gameTitle == "Y-PSP GE 3D DEMO");
+    for (int f = 0; f < 10 && loaded; ++f) psp->RunFrame();
+
+    int nonBlack = 0;
+    u16 firstColor = psp->fb[0];
+    bool multiColor = false;
+    for (int i = 0; i < PSP::kScreenW * PSP::kScreenH; ++i) {
+        if (psp->fb[i] != 0u) ++nonBlack;
+        if (psp->fb[i] != firstColor) multiColor = true;
+    }
+    const bool gfxAndAudioOk = loaded && detectOk && titleOk &&
+                               nonBlack == PSP::kScreenW * PSP::kScreenH && multiColor &&
+                               psp->geListsRun >= 10u && psp->audio.total >= 7350u;
+
+    // Virtual Memory Stick battery save export/import
+    psp->mem.msSave[0x20] = 0x9Du;
+    psp->mem.msDirty = true;
+    std::vector<u8> batt;
+    const bool expOk = psp->ExportBattery(batt) && batt.size() == 65536u && batt[0x20] == 0x9Du;
+    psp->mem.msSave[0x20] = 0x00u;
+    const bool impOk = psp->ImportBattery(batt) && psp->mem.msSave[0x20] == 0x9Du;
+
+    // Sparse 4KB-page SaveState roundtrip + corruption rejection
+    std::vector<u8> st;
+    const bool saveOk = psp->SerializeState(st, true) && !st.empty() && st.size() < 2u * 1024u * 1024u;
+    const u32 fSnap = psp->frameCount;
+    psp->RunFrame();
+    const bool loadOk = psp->SerializeState(st, false) && (psp->frameCount == fSnap);
+    std::vector<u8> bad(st.size(), 0xA5u);
+    const bool rejOk = !psp->SerializeState(bad, false);
+
+    Check("PSP self-developed core (PBP/ELF/NID, MIPS32r2, GE 480x272, sceAudio, SaveState)",
+          gfxAndAudioOk && expOk && impOk && saveOk && loadOk && rejOk);
+}
+
 void CheckAudioDspEdgeCases()
 {
     yaudio::AudioDsp dsp;
@@ -1414,7 +1459,7 @@ int main()
     for (size_t i = 0; i < junk.size(); ++i) junk[i] = (uint8_t)((i * 73u + 19u) & 0xFFu);
     WriteBytes(garbageFile, junk);
 
-    const char* cores[] = { "nds", "gba", "gb", "nes", "md", "sfc", "pce", "wsc", "sms", "msx", "zx", "dos", "n64", "ngp", "vb" };
+    const char* cores[] = { "nds", "gba", "gb", "nes", "md", "sfc", "pce", "wsc", "sms", "msx", "zx", "dos", "n64", "ngp", "vb", "psp" };
     for (const char* core : cores) {
         std::string err;
         const int rcEmpty = yeng::Load(core, emptyFile.string(), err);
@@ -1567,6 +1612,7 @@ int main()
     CheckMdNesCps1Upgrades();
     CheckNgpCore(tmpDir);
     CheckVbCore();
+    CheckPspCore();
     CheckAudioDspEdgeCases();
 
     fs::remove_all(tmpDir, ec);

@@ -110,6 +110,10 @@ final class CorePadProfile {
             return new CorePadProfile(true, true, true, true, true, true, false, false,
                     "A", "B", "RU", "RR", "L", "R", "SELECT", "START");
         }
+        if ("psp".equals(id)) {
+            return new CorePadProfile(true, true, true, true, true, true, true, false,
+                    "X", "O", "T", "S", "L", "R", "SELECT", "START");
+        }
         if ("dos".equals(id) || "msx".equals(id) || "zx".equals(id) || "c64".equals(id)) {
             return new CorePadProfile(false, false, false, false, false, true, false, true,
                     "SPC", "ENT", "X", "Y", "L", "R", "SELECT", "START");

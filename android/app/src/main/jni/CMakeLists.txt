@@ -68,6 +68,7 @@ set(YCORE_SOURCES
     ../../../../../src/core/cps2.cpp
     ../../../../../src/core/ngp.cpp
     ../../../../../src/core/vb.cpp
+    ../../../../../src/core/psp.cpp
     ../../../../../src/core/core_registry.cpp
     ../../../../../src/core/cps2_exam.cpp
     ../../../../../src/core/neogeo_exam.cpp

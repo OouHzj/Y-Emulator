@@ -4,7 +4,7 @@
 const char* const kAllCoreIds[] = {
     "nds", "gba", "gb", "nes", "md", "pce", "wsc", "sfc",
     "n64", "dos", "ss", "cps1", "sms", "psx", "msx", "zx",
-    "neogeo", "cps2", "ngp", "vb",
+    "neogeo", "cps2", "ngp", "vb", "psp",
 };
 const int kAllCoreCount = (int)(sizeof(kAllCoreIds) / sizeof(kAllCoreIds[0]));
 

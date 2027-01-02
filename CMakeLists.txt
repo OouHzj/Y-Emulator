@@ -99,6 +99,7 @@ set(YCORE_SOURCES
     src/core/c64.cpp
     src/core/ngp.cpp
     src/core/vb.cpp
+    src/core/psp.cpp
     src/core/android_bridge.cpp
     src/core/audio_dsp.cpp
 )
@@ -176,5 +177,12 @@ if(BUILD_TESTING)
     )
     set_tests_properties(sample-vb-stereo PROPERTIES
         PASS_REGULAR_EXPRESSION "\"hash\":\"B933429EC0BEB083\""
+    )
+    add_test(
+        NAME sample-psp-pbp
+        COMMAND ycore-cli --core psp --rom "${CMAKE_CURRENT_SOURCE_DIR}/samples/psp-demo.pbp" --frames 20 --hash --json
+    )
+    set_tests_properties(sample-psp-pbp PROPERTIES
+        PASS_REGULAR_EXPRESSION "\"hash\":\"0B30A546A5887AB4\""
     )
 endif()

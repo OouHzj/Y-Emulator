@@ -1538,6 +1538,7 @@ final class HomeLauncherView extends FrameLayout {
         if ("wsc".equals(id)) return "WSC";
         if ("ngp".equals(id)) return "NGPC";
         if ("vb".equals(id)) return "VB";
+        if ("psp".equals(id)) return "PSP";
         if ("ss".equals(id)) return "SATURN";
         if ("sms".equals(id)) return "SMS";
         if ("cps1".equals(id)) return "CPS1";

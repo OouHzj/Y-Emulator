@@ -78,6 +78,22 @@
 | **GB** | `gba/hmds-gbtest.gb` (600) | `0.240 ms` / `4165.3` | **`0.176 ms` / `5691.3`** | **+36.6%** | 零拷贝 Bank 缓存 + 内联 APU + HALT 跳步 |
 | **NDS** | `samples/nds-2d-layers.nds` (300) | `6.259 ms` / `159.8` | **`0.314 ms` / `3189.4`** | *见备注* | 含无定时器字面 `B .` 零误差跳步；真实商业 3D/2D 负载受益于 ARM/Thumb/3D/SPU 优化，不按此空转倍率外推 |
 
+### 非 NDS/GBA 核心优化与三个自研新核实测（2027-01-03 · MSYS2 UCRT64 GCC 16.2.0）
+
+| 核心 | 测试夹具（帧数） | 优化前 | 优化后 / 首发实测 | 变化 / 吞吐 | 说明 |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| **CPS1** | `samples/cps1-demo.bin` (300) | `4.264 ms` | **`0.195 ms`** | **21.8× (`5,116 FPS`)** | YM2151/OKI 静音 O(1) 快路径 + 256 项亮度 LUT + 8px 瓦片跨度 |
+| **MD** | `gba/hmds-mddemo.bin` (600) | `0.927 ms` | **`0.300 ms`** | **3.09× (`3,328 FPS`)** | 8px 跨度 + 64 色行 LUT + 80B VSRAM 无 UB 修复 + 2-cell/SH-HL/H-Int |
+| **PCE** | `gba/hmds-pcedemo.bin` (600) | `0.432 ms` | **`0.364 ms`** | **+18.8% (`2,748 FPS`)** | 512 项 VCE 色彩查表 + 8px 瓦片跨度零块跳过 |
+| **WSC** | `gba/hmds-wscdemo.wsc` (600) | `0.211 ms` | **`0.176 ms`** | **+19.5% (`5,668 FPS`)** | 4096 项 BGR444 查表 + 8px 瓦片跨度 + 预裁切精灵 |
+| **SMS** | `gba/hmds-sms-draw.sms` (600) | `0.163 ms` | **`0.064 ms`** | **2.55× (`15,574 FPS`)** | 8px 跨度 Mode 4 BG + SAT 帧级预扫描 |
+| **CPS2** | `samples/cps2-demo.bin` (300) | `0.590 ms` | **`0.221 ms`** | **2.67× (`4,533 FPS`)** | 8px 子瓦片跨度 + 预裁切 16×16 精灵块 |
+| **NGP** *(新增自研)* | `samples/ngp-demo.ngc` (300) | — | **`0.425 ms`** | **`2,354.7 FPS`** | TLCS-900H + Z80 + K2GE `160×152` + T6W28 立体声 + Flash 电池存档 |
+| **VB** *(新增自研)* | `samples/vb-demo.vb` (200) | — | **`1.437 ms`** | **`696.0 FPS`** | NEC V810 + VIP `384×224` 双目立体/红青 3D + VSU 6 声道 + 64KB SRAM |
+| **PSP** *(新增自研)* | `samples/psp-demo.pbp` (200) | — | **`0.641 ms`** | **`1,560.8 FPS`** | MIPS32r2 + COP1 FPU + ELF/PBP/NID + GE `480×272` 光栅 + `sceAudio` |
+
+- **全量回归与契约验证**：`build/hmds.exe` 0 警告、`tools/save_field_probe.py` 20 核 0 遗漏、`--core-contract` **189/189 PASS (21 核)**、`--save-contract` **164/164 PASS (21 核)**、`ycore-safety-test` **131/131 PASS**、`CTest` **8/8 PASS**、`tools/ci_report.py` **22/22 开源夹具全屏哈希零漂移**。
+
 - **全量回归状态**：`build/hmds.exe` 115/115 源 0 警告、`ctest` 5/5（0.33s）、`save_field_probe.py` 未存候选 `0`、`ci_report.py` **6/6 PASS**（`ycore-safety-test` **124/124**、19/19 全屏哈希逐位一致、`--selfcheck` 14/14 / 688 断言、`nds_hd_check.py` 6/6 且耗时由 `6.20s` 降至 `2.96s`）、`--display-exam` 187/187、`--stats-exam` 45/45、`--keymap-exam` 46/46、`--i18n-exam` 12/12、`--psx-save-test` `2,775,704` B、`--nds-exam` 34/34、`--gba-exam` 20/20、`--nds-3d-exam` 213/213（仅 1 项外部缺失 `samples/nds-3d-cmd.bin` 跳过）、`--android-bridge-exam` 575 PASS（仅既有非公开文档/3x 项 2 项未变）。
 
 - **v1.4.0 正式版已发布**（Tag `v1.4.0`，Commit `8680756`，4 路 CI Run `#53316814525` 全绿，GitHub Pages Run `#53316814502` 已同步部署）：上传 `Y-Emulator-v1.4.0-win64.zip`、`Y-Emulator-v1.4.0-android.apk`（三架构同证书直装升级）、`TEST_REPORT-v1.4.0.md` 与 `SHA256SUMS.txt`。

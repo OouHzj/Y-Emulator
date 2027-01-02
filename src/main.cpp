@@ -1319,7 +1319,7 @@ static void ChooseLibraryFiles()
     OPENFILENAMEW picker{};
     picker.lStructSize = sizeof(picker);
     picker.hwndOwner = g_hwnd;
-    picker.lpstrFilter = L"ROM / Archive\0*.nds;*.dsi;*.gba;*.gb;*.gbc;*.nes;*.fds;*.md;*.gen;*.smd;*.bin;*.pce;*.tg16;*.sgx;*.ws;*.wsc;*.ngp;*.ngc;*.vb;*.vboy;*.sfc;*.smc;*.swc;*.cue;*.iso;*.chd;*.cso;*.m3u;*.psx;*.n64;*.z64;*.v64;*.sms;*.gg;*.msx;*.tap;*.sna;*.z80;*.com;*.zip;*.7z\0";
+    picker.lpstrFilter = L"ROM / Archive\0*.nds;*.dsi;*.gba;*.gb;*.gbc;*.nes;*.fds;*.md;*.gen;*.smd;*.bin;*.pce;*.tg16;*.sgx;*.ws;*.wsc;*.ngp;*.ngc;*.vb;*.vboy;*.elf;*.prx;*.pbp;*.psp;*.sfc;*.smc;*.swc;*.cue;*.iso;*.chd;*.cso;*.m3u;*.psx;*.n64;*.z64;*.v64;*.sms;*.gg;*.msx;*.tap;*.sna;*.z80;*.com;*.zip;*.7z\0";
     picker.lpstrTitle = I18nLang()==LANG_EN ? L"Add games" : L"添加游戏";
     picker.lpstrFile = names.data();
     picker.nMaxFile = (DWORD)names.size();
@@ -5032,6 +5032,7 @@ static const GenericCmd kGenericCmds[] = {
     { L"--cps2-perf", "cps2", 7 },   // R1307
     { L"--ngp-perf", "ngp", 7 },
     { L"--vb-perf", "vb", 7 },
+    { L"--psp-perf", "psp", 7 },
     { L"--nds-cheat", "nds", 6 },   // R1256
     { L"--gba-cheat", "gba", 6 },   // R1256
     { L"--gb-cheat", "gb", 6 },   // R1256
@@ -5052,6 +5053,7 @@ static const GenericCmd kGenericCmds[] = {
     { L"--cps2-cheat", "cps2", 6 },   // R1307
     { L"--ngp-cheat", "ngp", 6 },
     { L"--vb-cheat", "vb", 6 },
+    { L"--psp-cheat", "psp", 6 },
     { L"--nds-rom-test", "nds", 5 },   // R1253
     { L"--psx-rom-test", "psx", 5 },   // R1253
     { L"--gba-rom-test", "gba", 5 },   // R1253
@@ -5086,6 +5088,7 @@ static const GenericCmd kGenericCmds[] = {
     { L"--cps2-sample", "cps2", 4 },   // R1307
     { L"--ngp-sample", "ngp", 4 },
     { L"--vb-sample", "vb", 4 },
+    { L"--psp-sample", "psp", 4 },
     { L"--nds-audio", "nds", 3 },   // R1244
     { L"--gba-audio", "gba", 3 },   // R1244
     { L"--gb-audio", "gb", 3 },   // R1244
@@ -5106,6 +5109,7 @@ static const GenericCmd kGenericCmds[] = {
     { L"--cps2-audio", "cps2", 3 },   // R1307
     { L"--ngp-audio", "ngp", 3 },
     { L"--vb-audio", "vb", 3 },
+    { L"--psp-audio", "psp", 3 },
     { L"--nds-soak", "nds", 1 },
     { L"--gba-soak", "gba", 1 },
     { L"--gb-soak", "gb", 1 },
@@ -5136,6 +5140,7 @@ static const GenericCmd kGenericCmds[] = {
     { L"--psx-roundtrip", "psx", 2 },
     { L"--ngp-roundtrip", "ngp", 2 },
     { L"--vb-roundtrip", "vb", 2 },
+    { L"--psp-roundtrip", "psp", 2 },
 };
 int  zxAudioFrames = 30;     // R1207
 std::string zxRomTest;       // R1183: ZX 真实 ROM 测试

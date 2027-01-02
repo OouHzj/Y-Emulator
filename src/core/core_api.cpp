@@ -32,6 +32,7 @@ WSC g_wsc;      // ★ 第 104 轮：第七核（WonderSwan Color 骨架）
 SFC g_sfc;      // ★ 第 106 轮：第八核（SFC / SNES）
 NGP g_ngp;      // 自研 Neo Geo Pocket / Color 核心
 VB  g_vb;       // 自研 Nintendo Virtual Boy 核心
+PSP g_psp;      // 自研 Sony PlayStation Portable 核心
 
 static inline u16 C555to565(u16 v)          // CGB 调色板 555（bit0-4=R，同 GBA 约定）→ RGB565（GB fbC 口径）
 {
@@ -1352,6 +1353,64 @@ struct VbCore : IEmulatorCore {
 };
 static VbCore s_vb;
 
+// ================= Sony PlayStation Portable（自研 MIPS32r2 Allegrex + GE + HLE）=================
+struct PspCore : IEmulatorCore {
+    const char* CoreName() const override { return "psp"; }
+    bool LoadROM(const std::string& p, std::string& e) override { return g_psp.LoadROM(p, e); }
+    void Reset() override { g_psp.Reset(); }
+    void RunFrame() override { g_psp.RunFrame(); }
+    bool MemAccessible() const override { return true; }
+    u8   rd8(u32 a) override { return g_psp.Rd8(a); }
+    void wr8(u32 a, u8 v) override { g_psp.Wr8(a, v); }
+    u16  rd16(u32 a) override { return g_psp.Rd16(a); }
+    void wr16(u32 a, u16 v) override { g_psp.Wr16(a, v); }
+    u32  rd32(u32 a) override { return g_psp.Rd32(a); }
+    void wr32(u32 a, u32 v) override { g_psp.Wr32(a, v); }
+    int  ScreenWidth() const override { return PSP::kScreenW; }
+    int  ScreenHeight() const override { return PSP::kScreenH; }
+    const u16* GetScreen(int which) const override { return (which == 0) ? g_psp.fb : nullptr; }
+    int  SampleRate() const override { return PSP::kSndRate; }
+    int  PopAudio(short* dst, int maxPairs) override {
+        int n = 0;
+        while (n < maxPairs && g_psp.audio.rd != g_psp.audio.wr) {
+            dst[n * 2 + 0] = g_psp.audio.out[g_psp.audio.rd * 2 + 0];
+            dst[n * 2 + 1] = g_psp.audio.out[g_psp.audio.rd * 2 + 1];
+            g_psp.audio.rd = (g_psp.audio.rd + 1) & 16383;
+            n++;
+        }
+        return n;
+    }
+    void SetInput(const InputState& in) override {
+        u32 b = 0u;
+        if (in.keymask & KEY_SELECT) b |= 0x000001u;
+        if (in.keymask & KEY_START)  b |= 0x000008u;
+        if (in.keymask & KEY_UP)     b |= 0x000010u;
+        if (in.keymask & KEY_RIGHT)  b |= 0x000020u;
+        if (in.keymask & KEY_DOWN)   b |= 0x000040u;
+        if (in.keymask & KEY_LEFT)   b |= 0x000080u;
+        if (in.keymask & KEY_L)      b |= 0x000100u;
+        if (in.keymask & KEY_R)      b |= 0x000200u;
+        if (in.keymask & KEY_X)      b |= 0x001000u; // Triangle
+        if (in.keymask & KEY_B)      b |= 0x002000u; // Circle
+        if (in.keymask & KEY_A)      b |= 0x004000u; // Cross
+        if (in.keymask & KEY_Y)      b |= 0x008000u; // Square
+        g_psp.padButtons = b;
+    }
+    int  CheatCount() const override { return 0; }
+    const char* CheatName(int) const override { return ""; }
+    const char* CheatDesc(int) const override { return ""; }
+    bool CheatEnabled(int) const override { return false; }
+    void SetCheatEnabled(int, bool) override { }
+    bool SaveState(std::vector<u8>& out) override { return g_psp.SerializeState(out, true); }
+    bool LoadState(const std::vector<u8>& in) override { std::vector<u8> t = in; return g_psp.SerializeState(t, false); }
+    bool HasBatterySave() const override { return true; }
+    bool ExportBattery(std::vector<u8>& out) const override { return g_psp.ExportBattery(out); }
+    bool ImportBattery(const std::vector<u8>& in) override { return g_psp.ImportBattery(in); }
+    void ClearBatteryDirty() override { g_psp.ClearBatteryDirty(); }
+    double LastFrameMs() const override { return 1000.0 / 59.94; }
+};
+static PspCore s_psp;
+
 IEmulatorCore* CoreById(const char* id)
 {
     if (!strcmp(id, "nds")) return &s_nds;
@@ -1374,6 +1433,7 @@ IEmulatorCore* CoreById(const char* id)
     if (!strcmp(id, "cps2")) return &s_cps2;       // R1304: 第 18 核
     if (!strcmp(id, "ngp"))  return &s_ngp;
     if (!strcmp(id, "vb"))   return &s_vb;
+    if (!strcmp(id, "psp"))  return &s_psp;
     return nullptr;
 }
 
@@ -1383,8 +1443,11 @@ IEmulatorCore* CreateCoreForPath(const std::string& path)
     if (EndsWithI(path, ".gba")) return &s_gba;
     if (EndsWithI(path, ".gb") || EndsWithI(path, ".gbc") || EndsWithI(path, ".dmg")) return &s_gb;
     if (EndsWithI(path, ".nes")) return &s_nes;
+    if (EndsWithI(path, ".elf") || EndsWithI(path, ".prx") || EndsWithI(path, ".psp")) return &s_psp;
+    if (EndsWithI(path, ".pbp") || EndsWithI(path, ".cso")) return PSP::LooksLikePspFile(path) ? (IEmulatorCore*)&s_psp : (IEmulatorCore*)&s_psx;
     if (EndsWithI(path, ".ps-exe") || EndsWithI(path, ".psx")) return &s_psx;   // R996
-    if (EndsWithI(path, ".iso") || EndsWithI(path, ".cue")) return &s_psx;   // R1032
+    if (EndsWithI(path, ".iso")) return PSP::LooksLikePspFile(path) ? (IEmulatorCore*)&s_psp : (IEmulatorCore*)&s_psx;
+    if (EndsWithI(path, ".cue")) return &s_psx;   // R1032
     if (EndsWithI(path, ".md") || EndsWithI(path, ".gen") || EndsWithI(path, ".smd")
         || EndsWithI(path, ".bin")) return &s_md;      // .bin = 本项目 MD 考卷/测试 ROM 约定
     if (EndsWithI(path, ".pce") || EndsWithI(path, ".tg16")) return &s_pce;

@@ -6,6 +6,23 @@
 
 ---
 
+## [Unreleased] — 非 NDS/GBA 核心全面优化 + 三个全新自研核心（NGPC / Virtual Boy / PSP）
+
+### 非 NDS/GBA 既有核心适配与性能优化
+- **CPS1**：新增 YM2151 / OKI 静音 O(1) 快路径与 256 项亮度查找表（消除每帧 9,216 次整数除法）、8px 瓦片跨度零块跳过；`samples/cps1-demo.bin` 300 帧实测 `4.264 ms` → **`0.195 ms`（5,116 FPS，提速 21.8×）**。
+- **Mega Drive (MD)**：升级 8px 瓦片跨度 + 每行 64 色 CRAM 查找表；真机 ROM 路径补齐 80 字节 2-cell 垂直列滚动（静态高 40 字节扩展消除 `vsram[40]` 越界 UB）、零滚动窗口平面、先到先得精灵优先级 + `X==0` 硬件遮罩、Shadow/Highlight 与 H-Interrupt Level 4 IRQ；`gba/hmds-mddemo.bin` 600 帧实测 `0.927 ms` → **`0.300 ms`（3,328 FPS，提速 3.09×）**。
+- **NES**：新增 5 组经典商业卡带 Mapper——**Mapper 7 (AxROM)**、**Mapper 9/10 (MMC2/MMC4 含 FD/FE 锁存)**、**Mapper 11 (Color Dreams)**、**Mapper 66 (GxROM)** 与 **Mapper 69 (Sunsoft FME-7 + 16-bit CPU 周期 IRQ)**，并优化 2C02 精灵行预取与 2A03 查表。
+- **PCE / WSC / SMS(GG) / CPS2**：全面切换至查找表与 8px 瓦片跨度渲染 + 精灵 SAT 帧级预扫描；实测帧率提升：**PCE** `0.432 → 0.364 ms`（+18.8%）、**WSC** `0.211 → 0.176 ms`（+19.5%）、**SMS** `0.163 → 0.064 ms`（2.55×）、**CPS2** `0.590 → 0.221 ms`（2.67×）。
+- **PS1 CD-ROM**：在不改动 `struct Cd`（保持 `2,775,704` B 即时存档兼容）的前提下，新增 `GetlocL (0x10)`、`GetlocP (0x11)`、`Setfilter (0x0D)`、`Mute/Demute (0x0B/0x0C)`、`ReadTOC (0x1E)` 与 `ReadN/ReadS` 多扇区连续流式 INT1 预取。
+
+### 三个全新 100% 自研核心（Win64 / Linux SDL2 / CLI / Android 全栈接入）
+- **Neo Geo Pocket / Color（`ngp` · `.ngp` / `.ngc`）**：自研 Toshiba TLCS-900H 32/16/8 位 CPU、复用自研 Z80 副处理器、K1GE/K2GE `160×152` 4096 色逐扫描线 PPU（双滚动平面 + 64 链式精灵 + 窗口裁切）、T6W28 独立左右音量 PSG + 8-bit 立体声 DAC、卡带 Flash 状态机与电池存档、确定性即时存档；配套开源汇编夹具 [`samples/ngp-demo.ngc`](samples/ngp-demo.ngc)（实测 `0.425 ms` / `2,354 FPS`）。
+- **Nintendo Virtual Boy（`vb` · `.vb` / `.vboy`）**：自研 NEC V810 32-bit RISC CPU（Format I–VII + COP FPU-S + 异常/定时器）、VIP `384×224` 双目立体引擎（2048 字符 / 14 BG 图 / 32 世界 Normal·H-Bias·Affine·OBJ + 1024 精灵 + 视差 + 经典红黑 / 红青 3D / 灰度三配色）、VSU 6 声道立体声音频、64 KB 电池 SRAM 与即时存档；配套开源汇编夹具 [`samples/vb-demo.vb`](samples/vb-demo.vb)（实测 `1.437 ms` / `696 FPS`）。
+- **Sony PlayStation Portable（`psp` · `.elf` / `.prx` / `.pbp` / `.iso` / `.cso`）**：自研 MIPS32r2 Allegrex CPU + COP1 单精度 FPU、原生 ELF32/PRX 重定位与 `.lib.stub` NID 自动链接器、PBP (`PARAM.SFO`+`DATA.PSP`) / ISO9660 / CSO 透明加载、GE `480×272` 显示列表光栅器（2 MiB EDRAM、ClearMode、2D 透传与 3D MVP 变换、Gouraud 三角形与精灵）、核心 HLE（`sceDisplay / sceGe_user / sceCtrl / sceAudio / ThreadMan / SysMem / IoFileMgr`）及稀疏 4 KB 页压缩即时存档；配套开源 PBP 夹具 [`samples/psp-demo.pbp`](samples/psp-demo.pbp)（实测 `0.641 ms` / `1,560 FPS`）。
+- *诚实边界说明*：上述三个新增核心当前已在仓库内开源自制夹具与自动化安全/契约测试中完成闭环验证，尚未面向商业游戏做广泛兼容性声明（PSP 核心仅支持未加密自制 ELF/PBP/BOOT.BIN）。
+
+---
+
 ## [1.4.0] — 2027-01-02（多机种画质与帧率双优化 · 五机种硬件精度修复 · 存档原子保护 · 完整 SDL2 桌面端）
 
 > 🌱 [下载 Windows x64 绿色版与 Android 通用正式版](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.4.0) · [查看完整改动](https://github.com/OouHzj/Y-Emulator/compare/v1.3.2...v1.4.0)

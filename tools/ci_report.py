@@ -66,6 +66,7 @@ BUNDLED_FIXTURES: List[Tuple[str, str, int, Tuple[str, ...], int]] = [
     ("neogeo", "samples/neogeo-demo.p1", 20, ("8F142C338AA8EFD3",), 0),
     ("ngp", "samples/ngp-demo.ngc", 20, ("B92AA9479C1B0D1B",), 0),
     ("vb", "samples/vb-demo.vb", 20, ("B933429EC0BEB083",), 0),
+    ("psp", "samples/psp-demo.pbp", 20, ("0B30A546A5887AB4",), 0),
 ]
 
 
