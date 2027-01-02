@@ -25,22 +25,27 @@ void Spu::DecodeBlock(const u8* in, s16* out28, s16& prev1, s16& prev2) const
     };
     const int f0 = (filter <= 4) ? kF[filter][0] : 0;
     const int f1 = (filter <= 4) ? kF[filter][1] : 0;
+    const s32 negFix = (s32)(16 << 12) >> shift;
+    s16 p1 = prev1, p2 = prev2;
 
-    for (int i = 0; i < 28; i++) {
-        const u8 byte = in[1 + (i >> 1)];
-        // 低半在前
-        const int nib = (i & 1) ? ((byte >> 4) & 0x0F) : (byte & 0x0F);
-        s32 v = (s32)((nib << 12));
-        if (shift > 0) v >>= shift;
-        // 有符号化：4bit 采样是补码
-        if (nib >= 8) v -= (s32)(16 << 12) >> shift;
+    for (int i = 0; i < 14; i++) {
+        const u8 byte = in[1 + i];
+        const int nib0 = byte & 0x0F;
+        s32 v0 = (s32)(nib0 << 12) >> shift;
+        if (nib0 >= 8) v0 -= negFix;
+        const s16 s0 = Clamp16(v0 + ((p1 * f0 + p2 * f1) / 64));
+        out28[i * 2] = s0;
+        p2 = p1; p1 = s0;
 
-        s32 acc = v + ((prev1 * f0 + prev2 * f1) / 64);
-        const s16 s = Clamp16(acc);
-        out28[i] = s;
-        prev2 = prev1;
-        prev1 = s;
+        const int nib1 = (byte >> 4) & 0x0F;
+        s32 v1 = (s32)(nib1 << 12) >> shift;
+        if (nib1 >= 8) v1 -= negFix;
+        const s16 s1 = Clamp16(v1 + ((p1 * f0 + p2 * f1) / 64));
+        out28[i * 2 + 1] = s1;
+        p2 = p1; p1 = s1;
     }
+    prev1 = p1;
+    prev2 = p2;
 }
 
 // ============================================================================
@@ -77,10 +82,21 @@ void Spu::Render(s16* out, int frames)
         if (revPos1 >= d1) revPos1 %= d1;
         if (revPos2 >= d2) revPos2 %= d2;
     }
+    // 预筛活跃声道，跳过静默声道的每样本循环
+    int active[24];
+    int nActive = 0;
+    for (int v = 0; v < 24; v++) {
+        if (voices[v].on) active[nActive++] = v;
+    }
+    if (nActive == 0 && reverbWet <= 0) {
+        for (int i = 0; i < frames * 2; ++i) out[i] = 0;
+        mixSamples += (u32)frames;
+        return;
+    }
     for (int i = 0; i < frames; i++) {
         s32 l = 0, r = 0;
-        for (int v = 0; v < 24; v++) {
-            Voice& o = voices[v];
+        for (int ai = 0; ai < nActive; ai++) {
+            Voice& o = voices[active[ai]];
             if (!o.on) continue;
             // 需要解下一块（R1834: 未跨 512KB 边界时零拷贝直读 RAM）
             if (o.blockPos >= 28) {

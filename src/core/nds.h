@@ -21,6 +21,7 @@ struct BusView {
     void Write32(u32 a, u32 v);
 
     u32  IRQLine();                        // bit0=IRQ bit1=FIQ
+    bool CanFastIdleSpin() const;          // 无活动定时器时，字面 B . 自旋可零误差整块跳过
     bool SWI(u32 num);                     // HLE BIOS
     void OnUndefined(u32 op, bool thumb);
     void PostException(u32 vecOfs, CPU<BusView>& c);   // 模拟 BIOS 异常桩
@@ -532,6 +533,11 @@ public:
 // R1817: BusView 热路径内联实现（消除每条 ARM9/ARM7 指令 3–5 次跨编译单元调用，
 //   100% 保持 ReadMem/WriteMem/IRQLine/RunTimers 逐位语义一致，NDS 双哈希零漂移）
 // ============================================================================
+inline bool BusView::CanFastIdleSpin() const
+{
+    return s->timerActiveMask[cpu] == 0u;
+}
+
 inline void BusView::Tick(u32 cycles)
 {
     u32 m = s->timerActiveMask[cpu];
@@ -577,12 +583,12 @@ inline u8 BusView::Read8(u32 a)
 {
     if (cpu == 0) {
         const u32 tb = s->cpu9.dtcmBase;
-        if (tb && (a - tb) < 0x4000u) return s->dtcm9[a - tb];
-        if ((a & 0xFF000000u) == 0x02000000u) return s->mainRAM[a & 0x3FFFFFu];
+        if (__builtin_expect(tb && (a - tb) < 0x4000u, 0)) return s->dtcm9[a - tb];
+        if (__builtin_expect((a & 0xFF000000u) == 0x02000000u, 1)) return s->mainRAM[a & 0x3FFFFFu];
         if (a < 0x02000000u) return NDS::itcm9[a & 0x7FFFu];
     } else {
-        if ((a & 0xFF800000u) == 0x03800000u) return s->wram7[a & 0xFFFFu];
-        if ((a & 0xFF000000u) == 0x02000000u) return s->mainRAM[a & 0x3FFFFFu];
+        if (__builtin_expect((a & 0xFF800000u) == 0x03800000u, 1)) return s->wram7[a & 0xFFFFu];
+        if (__builtin_expect((a & 0xFF000000u) == 0x02000000u, 1)) return s->mainRAM[a & 0x3FFFFFu];
     }
     return (u8)s->ReadMem(cpu, a, 1);
 }
@@ -591,12 +597,12 @@ inline u16 BusView::Read16(u32 a)
 {
     if (cpu == 0) {
         const u32 tb = s->cpu9.dtcmBase;
-        if (tb && (a - tb) < 0x4000u) return *(const u16*)(s->dtcm9 + ((a - tb) & ~1u));
-        if ((a & 0xFF000000u) == 0x02000000u) return *(const u16*)(s->mainRAM + (a & 0x3FFFFEu));
+        if (__builtin_expect(tb && (a - tb) < 0x4000u, 0)) return *(const u16*)(s->dtcm9 + ((a - tb) & ~1u));
+        if (__builtin_expect((a & 0xFF000000u) == 0x02000000u, 1)) return *(const u16*)(s->mainRAM + (a & 0x3FFFFEu));
         if (a < 0x02000000u) return *(const u16*)(NDS::itcm9 + (a & 0x7FFEu));
     } else {
-        if ((a & 0xFF800000u) == 0x03800000u) return *(const u16*)(s->wram7 + (a & 0xFFFEu));
-        if ((a & 0xFF000000u) == 0x02000000u) return *(const u16*)(s->mainRAM + (a & 0x3FFFFEu));
+        if (__builtin_expect((a & 0xFF800000u) == 0x03800000u, 1)) return *(const u16*)(s->wram7 + (a & 0xFFFEu));
+        if (__builtin_expect((a & 0xFF000000u) == 0x02000000u, 1)) return *(const u16*)(s->mainRAM + (a & 0x3FFFFEu));
     }
     return (u16)s->ReadMem(cpu, a, 2);
 }
@@ -605,12 +611,12 @@ inline u32 BusView::Read32(u32 a)
 {
     if (cpu == 0) {
         const u32 tb = s->cpu9.dtcmBase;
-        if (tb && (a - tb) < 0x4000u) return *(const u32*)(s->dtcm9 + ((a - tb) & ~3u));
-        if ((a & 0xFF000000u) == 0x02000000u) return *(const u32*)(s->mainRAM + (a & 0x3FFFFCu));
+        if (__builtin_expect(tb && (a - tb) < 0x4000u, 0)) return *(const u32*)(s->dtcm9 + ((a - tb) & ~3u));
+        if (__builtin_expect((a & 0xFF000000u) == 0x02000000u, 1)) return *(const u32*)(s->mainRAM + (a & 0x3FFFFCu));
         if (a < 0x02000000u) return *(const u32*)(NDS::itcm9 + (a & 0x7FFCu));
     } else {
-        if ((a & 0xFF800000u) == 0x03800000u) return *(const u32*)(s->wram7 + (a & 0xFFFCu));
-        if ((a & 0xFF000000u) == 0x02000000u) return *(const u32*)(s->mainRAM + (a & 0x3FFFFCu));
+        if (__builtin_expect((a & 0xFF800000u) == 0x03800000u, 1)) return *(const u32*)(s->wram7 + (a & 0xFFFCu));
+        if (__builtin_expect((a & 0xFF000000u) == 0x02000000u, 1)) return *(const u32*)(s->mainRAM + (a & 0x3FFFFCu));
     }
     return s->ReadMem(cpu, a, 4);
 }

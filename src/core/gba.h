@@ -164,6 +164,7 @@ public:
     inline void Write16(u32 a, u16 v);
     inline void Write32(u32 a, u32 v);
     inline u32  IRQLine();           // bit0=可投递, bit1=有事件（可唤醒 Halt）
+    inline bool CanFastIdleSpin() const { return false; }
     bool SWI(u32 num);               // HLE BIOS；返回 true = 停机
     void OnUndefined(u32 op, bool thumb);
     void PostException(u32 vecOfs, CPU<GBA>& c);   // 总线侧异常钩子（CPU 已把 PC 指向向量）

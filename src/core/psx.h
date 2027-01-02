@@ -115,13 +115,14 @@ struct Psx {
 
     u32 Rd(u32 a) {
         a = PhysAddr(a);
+        if (__builtin_expect(a < sizeof(ram), 1)) {
+            u32 v;
+            std::memcpy(&v, ram + (a & ~3u), 4);
+            return v;
+        }
         if (a >= 0x1F800000u && a < 0x1F800400u) return ScratchRd32(a - 0x1F800000u);
         if (a >= 0x1F801000u && a < 0x1F802000u) return IoRd(a);   // R1007
         if (a >= 0x1FC00000u && a < 0x1FC80000u) return BiosRd32(a - 0x1FC00000u);   // R1864: 512KB BIOS ROM
-        if (a < sizeof(ram)) {
-            const u32 o = a & ~3u;
-            return (u32)ram[o] | ((u32)ram[o + 1] << 8) | ((u32)ram[o + 2] << 16) | ((u32)ram[o + 3] << 24);
-        }
         return 0;
     }
     static u8  BiosRd8(u32 off);
@@ -129,13 +130,12 @@ struct Psx {
     static u32 BiosRd32(u32 off);
     void Wr(u32 a, u32 v) {
         a = PhysAddr(a);
+        if (__builtin_expect(a < sizeof(ram), 1)) {
+            std::memcpy(ram + (a & ~3u), &v, 4);
+            return;
+        }
         if (a >= 0x1F800000u && a < 0x1F800400u) { ScratchWr32(a - 0x1F800000u, v); return; }
         if (a >= 0x1F801000u && a < 0x1F802000u) { IoWr(a, v); return; }   // R1007
-        if (a < sizeof(ram)) {
-            const u32 o = a & ~3u;
-            ram[o] = (u8)(v & 0xFF); ram[o + 1] = (u8)((v >> 8) & 0xFF);
-            ram[o + 2] = (u8)((v >> 16) & 0xFF); ram[o + 3] = (u8)((v >> 24) & 0xFF);
-        }
     }
 
     u32 Fetch(u32 a) { return Rd(a); }
@@ -179,6 +179,7 @@ struct Psx {
     bool LoadState(const std::vector<u8>& in);
     void Step();
     void Run(u32 n) { for (u32 i = 0; i < n && !halted; i++) Step(); }
+    void RunFrameSteps(int budget);
 
     // 考卷用：把指令序列写进 RAM
     void LoadProgram(const u32* code, int n, u32 at = 0) {

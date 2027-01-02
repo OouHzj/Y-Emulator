@@ -1,5 +1,6 @@
 // engine.cpp —— ★ 第 157 轮：平台无关门面的实现（只依赖 core_api，不碰任何 Win32）
 #include "engine.h"
+#include "psx_gpu.h"
 #include "rewind.h"
 #include "library.h"
 #include "cheat.h"
@@ -301,11 +302,19 @@ void SetGbaColorCorrection(bool on) { GbaSetColorCorrection(on); }
 bool GetGbaColorCorrection() { return GbaGetColorCorrection(); }
 void SetGbColorCorrection(bool on) { GbSetColorCorrection(on); }
 bool GetGbColorCorrection() { return GbGetColorCorrection(); }
+void SetPsxGpuScale(int scale) { PsxSetGpuScale(scale); }
+int  GetPsxGpuScale() { return PsxGetGpuScale(); }
 uint32_t Keys() { return g_keys1; }
 
 const uint16_t* Screen(int which, int& w, int& h)
 {
     if (!g_core) { w = h = 0; return nullptr; }
+    if (which == 0 && PsxGetGpuScale() == 2) {
+        const char* cn = g_core->CoreName();
+        if (cn && std::strcmp(cn, "psx") == 0) {
+            return PsxGetHiResFb(w, h);
+        }
+    }
     const uint16_t* base = g_core->GetScreen(which);
     if (!base) { w = h = 0; return nullptr; }
     w = g_core->ScreenWidth();

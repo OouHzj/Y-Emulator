@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 namespace nds3d {
@@ -637,19 +638,44 @@ struct Hw3dState {
                 break;
             }
             case 0x1B: {  // MTX_SCALE（仅作用于 Position/Projection/Texture，不污染 Vector 法线阵）
-                Mtx4 m; MtxIdentity(m);
-                m.m[0] = (s32)params[0];
-                m.m[5] = (s32)params[1];
-                m.m[10] = (s32)params[2];
-                ApplyMult(m, false);
+                const s64 sx = (s32)params[0];
+                const s64 sy = (s32)params[1];
+                const s64 sz = (s32)params[2];
+                auto scaleMtx = [&](Mtx4& d) {
+                    for (int c = 0; c < 4; ++c) {
+                        d.m[0 + c] = (s32)((sx * d.m[0 + c]) >> 12);
+                        d.m[4 + c] = (s32)((sy * d.m[4 + c]) >> 12);
+                        d.m[8 + c] = (s32)((sz * d.m[8 + c]) >> 12);
+                    }
+                };
+                if (mtxMode == 0) {
+                    scaleMtx(projMtx);
+                    clipDirty = true;
+                } else if (mtxMode == 1 || mtxMode == 2) {
+                    scaleMtx(posMtx);
+                    clipDirty = true;
+                } else {
+                    scaleMtx(texMtx);
+                }
                 break;
             }
-            case 0x1C: {  // MTX_TRANS
-                Mtx4 m; MtxIdentity(m);
-                m.m[12] = (s32)params[0];
-                m.m[13] = (s32)params[1];
-                m.m[14] = (s32)params[2];
-                ApplyMult(m, true);
+            case 0x1C: {  // MTX_TRANS（直接更新第 3 行，与 MtxMul 逐位一致）
+                const s64 tx = (s32)params[0];
+                const s64 ty = (s32)params[1];
+                const s64 tz = (s32)params[2];
+                auto transMtx = [&](Mtx4& d) {
+                    for (int c = 0; c < 4; ++c) {
+                        const s64 sum = tx * d.m[0 + c] + ty * d.m[4 + c] + tz * d.m[8 + c]
+                                      + ((s64)d.m[12 + c] << 12);
+                        d.m[12 + c] = (s32)(sum >> 12);
+                    }
+                };
+                switch (mtxMode) {
+                    case 0: transMtx(projMtx); clipDirty = true; break;
+                    case 1: transMtx(posMtx);  clipDirty = true; break;
+                    case 2: transMtx(posMtx);  transMtx(vecMtx); clipDirty = true; break;
+                    case 3: transMtx(texMtx);  break;
+                }
                 break;
             }
             case 0x20: {  // COLOR
@@ -940,35 +966,43 @@ static inline ClipVert LerpVert(const ClipVert& a, const ClipVert& b, float t)
 
 static int ClipPolygon(const ClipVert* in, int inCount, ClipVert* out)
 {
+    // 6 平面 Cohen-Sutherland 出界码快速剔除 / 快速全内直通
+    u32 andCode = 0x3Fu;
+    u32 orCode = 0u;
+    bool anyWBad = false;
+    bool anyFront = false;
+    for (int i = 0; i < inCount; ++i) {
+        const float x = in[i].x;
+        const float y = in[i].y;
+        const float z = in[i].z;
+        const float w = in[i].w;
+        u32 code = 0u;
+        if (x < -w) code |= 1u;
+        if (x >  w) code |= 2u;
+        if (y < -w) code |= 4u;
+        if (y >  w) code |= 8u;
+        if (z < -w) code |= 16u;
+        if (z >  w) code |= 32u;
+        if (w <= 1e-4f) anyWBad = true;
+        if (w > 0.0f && z >= -w) anyFront = true;
+        andCode &= code;
+        orCode |= code;
+    }
+    if (andCode != 0u || !anyFront) return 0;
+    if (orCode == 0u && !anyWBad) {
+        for (int i = 0; i < inCount; ++i) out[i] = in[i];
+        return inCount;
+    }
+
     ClipVert bufA[12], bufB[12];
     for (int i = 0; i < inCount; ++i) bufA[i] = in[i];
     int cnt = inCount;
 
-    // 快速拒绝：全在近平面后方
-    bool anyFront = false;
-    for (int i = 0; i < cnt; ++i) {
-        if (bufA[i].w > 0.0f && bufA[i].z >= -bufA[i].w) { anyFront = true; break; }
-    }
-    if (!anyFront) return 0;
-
-    // 快速全内检查
-    bool allInside = true;
-    for (int i = 0; i < cnt; ++i) {
-        const float w = bufA[i].w;
-        if (w <= 1e-4f || bufA[i].x < -w || bufA[i].x > w || bufA[i].y < -w || bufA[i].y > w ||
-            bufA[i].z < -w || bufA[i].z > w) {
-            allInside = false;
-            break;
-        }
-    }
-    if (allInside) {
-        for (int i = 0; i < cnt; ++i) out[i] = bufA[i];
-        return cnt;
-    }
-
+    static constexpr u32 kPlaneBit[6] = { 16u, 32u, 1u, 2u, 4u, 8u };
     ClipVert* src = bufA;
     ClipVert* dst = bufB;
     for (int plane = 0; plane < 6; ++plane) {
+        if (!(orCode & kPlaneBit[plane])) continue;
         if (cnt < 3) return 0;
         int outN = 0;
         ClipVert prev = src[cnt - 1];
@@ -997,139 +1031,169 @@ static int ClipPolygon(const ClipVert* in, int inCount, ClipVert* out)
     return cnt;
 }
 
-static inline int WrapCoord(int c, int size, bool rep, bool flip)
-{
-    if (!rep) {
-        if (c < 0) return 0;
-        if (c >= size) return size - 1;
-        return c;
+// 预解码纹理采样器：每个三角形仅解码一次参数，并预展开 4/16 色（及 A5I3）调色板，内循环零 VRAM 调色板查询
+struct TexSampler {
+    const VramTexView* tv = nullptr;
+    int  texFmt = 0;
+    int  w = 8, h = 8;
+    int  wMask = 7, hMask = 7;
+    int  wShift = 3;
+    bool repS = false, repT = false;
+    bool flipS = false, flipT = false;
+    bool c0Trans = false;
+    u32  texBase = 0;
+    u32  palBase = 0;
+    u16  pal16[16] = {};
+
+    void Init(const VramTexView& view, u32 texParam, u32 plttBase)
+    {
+        tv      = &view;
+        texFmt  = (int)((texParam >> 26) & 7u);
+        const int ws = (int)((texParam >> 20) & 7u);
+        const int hs = (int)((texParam >> 23) & 7u);
+        wShift  = ws + 3;
+        w       = 8 << ws;
+        h       = 8 << hs;
+        wMask   = w - 1;
+        hMask   = h - 1;
+        repS    = (texParam & (1u << 16)) != 0;
+        repT    = (texParam & (1u << 17)) != 0;
+        flipS   = (texParam & (1u << 18)) != 0;
+        flipT   = (texParam & (1u << 19)) != 0;
+        c0Trans = (texParam & (1u << 29)) != 0;
+        texBase = (texParam & 0xFFFFu) << 3;
+        palBase = (texFmt == 2) ? (plttBase << 3) : (plttBase << 4);
+        if (texFmt == 2) {
+            for (u32 i = 0; i < 4u; ++i) pal16[i] = view.ReadPal16(palBase + i * 2u);
+        } else if (texFmt == 3) {
+            for (u32 i = 0; i < 16u; ++i) pal16[i] = view.ReadPal16(palBase + i * 2u);
+        } else if (texFmt == 6) {
+            for (u32 i = 0; i < 8u; ++i) pal16[i] = view.ReadPal16(palBase + i * 2u);
+        }
     }
-    const int mask = size - 1;
-    if (flip && (c & size)) return mask - (c & mask);
-    return c & mask;
-}
 
-// 采样 NDS 全部 7 种硬件纹理格式 -> 输出 r5, g5, b5, a5 (0..31)
-static inline void SampleTexture(const VramTexView& tv, u32 texParam, u32 plttBase,
-                                 int s, int t, int& outR, int& outG, int& outB, int& outA)
-{
-    const int fmt = (int)((texParam >> 26) & 7u);
-    const int w = 8 << ((texParam >> 20) & 7u);
-    const int h = 8 << ((texParam >> 23) & 7u);
-    const bool repS = (texParam & (1u << 16)) != 0;
-    const bool repT = (texParam & (1u << 17)) != 0;
-    const bool flipS = (texParam & (1u << 18)) != 0;
-    const bool flipT = (texParam & (1u << 19)) != 0;
-    const bool c0Trans = (texParam & (1u << 29)) != 0;
+    static inline int WrapCoord(int c, int size, int mask, bool rep, bool flip)
+    {
+        if (!rep) {
+            if (c < 0) return 0;
+            if (c >= size) return mask;
+            return c;
+        }
+        if (flip && (c & size)) return mask - (c & mask);
+        return c & mask;
+    }
 
-    const int u = WrapCoord(s, w, repS, flipS);
-    const int v = WrapCoord(t, h, repT, flipT);
-    const u32 texBase = (texParam & 0xFFFFu) << 3;
-    const u32 palBase = (fmt == 2) ? (plttBase << 3) : (plttBase << 4);
-    const u32 pixIdx = (u32)(v * w + u);
+    // 采样 NDS 全部 7 种硬件纹理格式 -> 输出 r5, g5, b5, a5 (0..31)
+    inline void Sample(int s, int t, int& outR, int& outG, int& outB, int& outA) const
+    {
+        const int u = WrapCoord(s, w, wMask, repS, flipS);
+        const int v = WrapCoord(t, h, hMask, repT, flipT);
+        const u32 pixIdx = (u32)((v << wShift) + u);
 
-    u16 col15 = 0;
-    outA = 31;
+        u16 col15 = 0;
+        outA = 31;
 
-    switch (fmt) {
-        case 1: {  // A3I5
-            const u8 b = tv.ReadTex8(texBase + pixIdx);
-            const u32 idx = b & 31u;
-            const u32 a3 = (b >> 5) & 7u;
-            outA = (int)((a3 << 2) | (a3 >> 1));
-            col15 = tv.ReadPal16(palBase + idx * 2u);
-            break;
-        }
-        case 2: {  // 4-color (2bpp)
-            const u8 b = tv.ReadTex8(texBase + (pixIdx >> 2));
-            const u32 idx = (b >> ((pixIdx & 3u) * 2u)) & 3u;
-            if (c0Trans && idx == 0u) { outA = 0; return; }
-            col15 = tv.ReadPal16(palBase + idx * 2u);
-            break;
-        }
-        case 3: {  // 16-color (4bpp)
-            const u8 b = tv.ReadTex8(texBase + (pixIdx >> 1));
-            const u32 idx = (pixIdx & 1u) ? (b >> 4) : (b & 15u);
-            if (c0Trans && idx == 0u) { outA = 0; return; }
-            col15 = tv.ReadPal16(palBase + idx * 2u);
-            break;
-        }
-        case 4: {  // 256-color (8bpp)
-            const u32 idx = tv.ReadTex8(texBase + pixIdx);
-            if (c0Trans && idx == 0u) { outA = 0; return; }
-            col15 = tv.ReadPal16(palBase + idx * 2u);
-            break;
-        }
-        case 5: {  // 4x4 Compressed Texel (GBATEK 规范)
-            const u32 blkX = (u32)(u >> 2), blkY = (u32)(v >> 2);
-            const u32 blkIdx = blkY * (u32)(w >> 2) + blkX;
-            const u32 blkAddr = texBase + blkIdx * 4u;
-            const u32 texelWord = tv.ReadTex32(blkAddr);
-            const u32 pxInBlk = (u32)((v & 3) * 4 + (u & 3));
-            const u32 code = (texelWord >> (pxInBlk * 2u)) & 3u;
-            const u32 palIdxAddr = 0x20000u + ((blkAddr & 0x1FFFFu) >> 1) + ((blkAddr >= 0x40000u) ? 0x10000u : 0u);
-            const u16 palData = tv.ReadTex16(palIdxAddr);
-            const u32 pAddr = palBase + (u32)(palData & 0x3FFFu) * 4u;
-            const u32 mode = (palData >> 14) & 3u;
-            if (code == 0u) {
-                col15 = tv.ReadPal16(pAddr);
-            } else if (code == 1u) {
-                col15 = tv.ReadPal16(pAddr + 2u);
-            } else if (code == 2u) {
-                if (mode == 0u || mode == 2u) {
-                    col15 = tv.ReadPal16(pAddr + 4u);
-                } else if (mode == 1u) {
-                    const u16 c0 = tv.ReadPal16(pAddr), c1 = tv.ReadPal16(pAddr + 2u);
-                    outR = (int)(((c0 & 31u) + (c1 & 31u)) >> 1);
-                    outG = (int)((((c0 >> 5) & 31u) + ((c1 >> 5) & 31u)) >> 1);
-                    outB = (int)((((c0 >> 10) & 31u) + ((c1 >> 10) & 31u)) >> 1);
-                    return;
-                } else {
-                    const u16 c0 = tv.ReadPal16(pAddr), c1 = tv.ReadPal16(pAddr + 2u);
-                    outR = (int)(((c0 & 31u) * 5u + (c1 & 31u) * 3u) >> 3);
-                    outG = (int)((((c0 >> 5) & 31u) * 5u + ((c1 >> 5) & 31u) * 3u) >> 3);
-                    outB = (int)((((c0 >> 10) & 31u) * 5u + ((c1 >> 10) & 31u) * 3u) >> 3);
-                    return;
-                }
-            } else {
-                if (mode == 0u || mode == 1u) { outA = 0; return; }
-                if (mode == 2u) {
-                    col15 = tv.ReadPal16(pAddr + 6u);
-                } else {
-                    const u16 c0 = tv.ReadPal16(pAddr), c1 = tv.ReadPal16(pAddr + 2u);
-                    outR = (int)(((c0 & 31u) * 3u + (c1 & 31u) * 5u) >> 3);
-                    outG = (int)((((c0 >> 5) & 31u) * 3u + ((c1 >> 5) & 31u) * 5u) >> 3);
-                    outB = (int)((((c0 >> 10) & 31u) * 3u + ((c1 >> 10) & 31u) * 5u) >> 3);
-                    return;
-                }
+        switch (texFmt) {
+            case 1: {  // A3I5
+                const u8 b = tv->ReadTex8(texBase + pixIdx);
+                const u32 idx = b & 31u;
+                const u32 a3 = (b >> 5) & 7u;
+                outA = (int)((a3 << 2) | (a3 >> 1));
+                col15 = tv->ReadPal16(palBase + idx * 2u);
+                break;
             }
-            break;
+            case 2: {  // 4-color (2bpp)
+                const u8 b = tv->ReadTex8(texBase + (pixIdx >> 2));
+                const u32 idx = (b >> ((pixIdx & 3u) * 2u)) & 3u;
+                if (c0Trans && idx == 0u) { outA = 0; return; }
+                col15 = pal16[idx];
+                break;
+            }
+            case 3: {  // 16-color (4bpp)
+                const u8 b = tv->ReadTex8(texBase + (pixIdx >> 1));
+                const u32 idx = (pixIdx & 1u) ? (b >> 4) : (b & 15u);
+                if (c0Trans && idx == 0u) { outA = 0; return; }
+                col15 = pal16[idx];
+                break;
+            }
+            case 4: {  // 256-color (8bpp)
+                const u32 idx = tv->ReadTex8(texBase + pixIdx);
+                if (c0Trans && idx == 0u) { outA = 0; return; }
+                col15 = tv->ReadPal16(palBase + idx * 2u);
+                break;
+            }
+            case 5: {  // 4x4 Compressed Texel (GBATEK 规范)
+                const u32 blkX = (u32)(u >> 2), blkY = (u32)(v >> 2);
+                const u32 blkIdx = (blkY << (wShift - 2)) + blkX;
+                const u32 blkAddr = texBase + (blkIdx << 2);
+                const u32 texelWord = tv->ReadTex32(blkAddr);
+                const u32 pxInBlk = (u32)(((v & 3) << 2) | (u & 3));
+                const u32 code = (texelWord >> (pxInBlk << 1)) & 3u;
+                const u32 palIdxAddr = 0x20000u + ((blkAddr & 0x1FFFFu) >> 1) + ((blkAddr >= 0x40000u) ? 0x10000u : 0u);
+                const u16 palData = tv->ReadTex16(palIdxAddr);
+                const u32 pAddr = palBase + ((u32)(palData & 0x3FFFu) << 2);
+                const u32 mode = (palData >> 14) & 3u;
+                if (code == 0u) {
+                    col15 = tv->ReadPal16(pAddr);
+                } else if (code == 1u) {
+                    col15 = tv->ReadPal16(pAddr + 2u);
+                } else if (code == 2u) {
+                    if (mode == 0u || mode == 2u) {
+                        col15 = tv->ReadPal16(pAddr + 4u);
+                    } else if (mode == 1u) {
+                        const u16 c0 = tv->ReadPal16(pAddr), c1 = tv->ReadPal16(pAddr + 2u);
+                        outR = (int)(((c0 & 31u) + (c1 & 31u)) >> 1);
+                        outG = (int)((((c0 >> 5) & 31u) + ((c1 >> 5) & 31u)) >> 1);
+                        outB = (int)((((c0 >> 10) & 31u) + ((c1 >> 10) & 31u)) >> 1);
+                        return;
+                    } else {
+                        const u16 c0 = tv->ReadPal16(pAddr), c1 = tv->ReadPal16(pAddr + 2u);
+                        outR = (int)(((c0 & 31u) * 5u + (c1 & 31u) * 3u) >> 3);
+                        outG = (int)((((c0 >> 5) & 31u) * 5u + ((c1 >> 5) & 31u) * 3u) >> 3);
+                        outB = (int)((((c0 >> 10) & 31u) * 5u + ((c1 >> 10) & 31u) * 3u) >> 3);
+                        return;
+                    }
+                } else {
+                    if (mode == 0u || mode == 1u) { outA = 0; return; }
+                    if (mode == 2u) {
+                        col15 = tv->ReadPal16(pAddr + 6u);
+                    } else {
+                        const u16 c0 = tv->ReadPal16(pAddr), c1 = tv->ReadPal16(pAddr + 2u);
+                        outR = (int)(((c0 & 31u) * 3u + (c1 & 31u) * 5u) >> 3);
+                        outG = (int)((((c0 >> 5) & 31u) * 3u + ((c1 >> 5) & 31u) * 5u) >> 3);
+                        outB = (int)((((c0 >> 10) & 31u) * 3u + ((c1 >> 10) & 31u) * 5u) >> 3);
+                        return;
+                    }
+                }
+                break;
+            }
+            case 6: {  // A5I3
+                const u8 b = tv->ReadTex8(texBase + pixIdx);
+                const u32 idx = b & 7u;
+                outA = (int)((b >> 3) & 31u);
+                col15 = pal16[idx];
+                break;
+            }
+            case 7: {  // Direct 15bpp
+                const u16 raw = tv->ReadTex16(texBase + (pixIdx << 1));
+                if (!(raw & 0x8000u)) { outA = 0; return; }
+                col15 = raw;
+                break;
+            }
+            default:
+                outR = outG = outB = 31;
+                return;
         }
-        case 6: {  // A5I3
-            const u8 b = tv.ReadTex8(texBase + pixIdx);
-            const u32 idx = b & 7u;
-            outA = (int)((b >> 3) & 31u);
-            col15 = tv.ReadPal16(palBase + idx * 2u);
-            break;
-        }
-        case 7: {  // Direct 15bpp
-            const u16 raw = tv.ReadTex16(texBase + pixIdx * 2u);
-            if (!(raw & 0x8000u)) { outA = 0; return; }
-            col15 = raw;
-            break;
-        }
-        default:
-            outR = outG = outB = 31;
-            return;
+        outR = (int)(col15 & 31u);
+        outG = (int)((col15 >> 5) & 31u);
+        outB = (int)((col15 >> 10) & 31u);
     }
-    outR = (int)(col15 & 31u);
-    outG = (int)((col15 >> 5) & 31u);
-    outB = (int)((col15 >> 10) & 31u);
-}
+};
 
 struct ScrVert {
     float sx, sy, depth, invW;
     float uW, vW, rW, gW, bW;
+    float r, g, b;
 };
 
 static inline float EdgeFn(float ax, float ay, float bx, float by, float cx, float cy)
@@ -1179,24 +1243,111 @@ static void RasterTriangle(const ScrVert& v0, const ScrVert& v1, const ScrVert& 
     const bool useTex = ((g_hw3d.disp3dCnt & 1u) != 0) && (texFmt != 0);
     const int polyMode = (int)((pr.attr >> 4) & 3u);
     const int polyAlpha = (int)((pr.attr >> 16) & 31u);
+    const int baseAlpha = (polyAlpha == 0) ? 31 : polyAlpha;
     const bool alphaTest = (g_hw3d.disp3dCnt & 4u) != 0;
     const bool alphaBlend = (g_hw3d.disp3dCnt & 8u) != 0;
+    const bool toonHighlight = (g_hw3d.disp3dCnt & 2u) != 0;
+    const bool wBuf = g_hw3d.wBuffering;
     const bool xluDepthWr = (pr.attr & (1u << 11)) != 0;
     const bool equalDepth = (pr.attr & (1u << 14)) != 0;
     const u8   polyFog    = (u8)((pr.attr >> 15) & 1u);
     const u8   polyId     = (u8)((pr.attr >> 24) & 63u);
     const int aRef = alphaTest ? (int)g_hw3d.alphaTestRef : 0;
 
-    // R1862: 增量边函数偏导（内循环零乘法，2x/3x 高分同样高速）
+    if (!useTex && !(polyMode == 3 && polyId == 0) && alphaTest && baseAlpha <= aRef) return;
+
+    TexSampler texSampler;
+    if (useTex) texSampler.Init(tv, pr.texParam, pr.plttBase);
+
+    // 增量边函数偏导 + Top-Left 填充规则（左/顶边含 0，右/底边严格 > 0，消除共享边重绘与缝隙）
     const float d0x = c.sy - b.sy, d0y = b.sx - c.sx;
     const float d1x = a.sy - c.sy, d1y = c.sx - a.sx;
     const float d2x = b.sy - a.sy, d2y = a.sx - b.sx;
+
+    const float kStrictPos = std::numeric_limits<float>::min();
+    const float th0 = ((d0x > 0.0f) || (d0x == 0.0f && d0y > 0.0f)) ? 0.0f : kStrictPos;
+    const float th1 = ((d1x > 0.0f) || (d1x == 0.0f && d1y > 0.0f)) ? 0.0f : kStrictPos;
+    const float th2 = ((d2x > 0.0f) || (d2x == 0.0f && d2y > 0.0f)) ? 0.0f : kStrictPos;
 
     const float startX = (float)minX + 0.5f;
     const float startY = (float)minY + 0.5f;
     float w0Row = EdgeFn(b.sx, b.sy, c.sx, c.sy, startX, startY);
     float w1Row = EdgeFn(c.sx, c.sy, a.sx, a.sy, startX, startY);
     float w2Row = EdgeFn(a.sx, a.sy, b.sx, b.sy, startX, startY);
+
+    // 预计算屏幕空间仿射梯度（内循环单次累加，零重心乘加）
+    const float l0x = d0x * invArea, l1x = d1x * invArea;
+    const float l0y = d0y * invArea, l1y = d1y * invArea;
+    const float l0Start = w0Row * invArea, l1Start = w1Row * invArea;
+
+    const float aInvW = a.invW - c.invW, bInvW = b.invW - c.invW;
+    const float dInvW_dx = aInvW * l0x + bInvW * l1x;
+    const float dInvW_dy = aInvW * l0y + bInvW * l1y;
+    float invWRow = c.invW + aInvW * l0Start + bInvW * l1Start;
+
+    float dZ_dx = 0.0f, dZ_dy = 0.0f, zRow = 0.0f;
+    if (!wBuf) {
+        const float aZ = a.depth - c.depth, bZ = b.depth - c.depth;
+        dZ_dx = aZ * l0x + bZ * l1x;
+        dZ_dy = aZ * l0y + bZ * l1y;
+        zRow = c.depth + aZ * l0Start + bZ * l1Start;
+    }
+
+    float dUW_dx = 0.0f, dUW_dy = 0.0f, uWRow = 0.0f;
+    float dVW_dx = 0.0f, dVW_dy = 0.0f, vWRow = 0.0f;
+    if (useTex) {
+        const float aU = a.uW - c.uW, bU = b.uW - c.uW;
+        const float aV = a.vW - c.vW, bV = b.vW - c.vW;
+        dUW_dx = aU * l0x + bU * l1x;
+        dUW_dy = aU * l0y + bU * l1y;
+        uWRow = c.uW + aU * l0Start + bU * l1Start;
+        dVW_dx = aV * l0x + bV * l1x;
+        dVW_dy = aV * l0y + bV * l1y;
+        vWRow = c.vW + aV * l0Start + bV * l1Start;
+    }
+
+    // 纯色三角形快速路径：三顶点 RGB 相同则跳过逐像素顶点色插值与 Toon 查表
+    const bool flatCol = (a.r == b.r && a.r == c.r &&
+                          a.g == b.g && a.g == c.g &&
+                          a.b == b.b && a.b == c.b);
+    int flatR = 0, flatG = 0, flatB = 0;
+    u16 flatRgb565 = 0;
+    float dRW_dx = 0.0f, dRW_dy = 0.0f, rWRow = 0.0f;
+    float dGW_dx = 0.0f, dGW_dy = 0.0f, gWRow = 0.0f;
+    float dBW_dx = 0.0f, dBW_dy = 0.0f, bWRow = 0.0f;
+    if (flatCol) {
+        flatR = (int)(a.r + 0.5f);
+        flatG = (int)(a.g + 0.5f);
+        flatB = (int)(a.b + 0.5f);
+        if (flatR > 31) flatR = 31; else if (flatR < 0) flatR = 0;
+        if (flatG > 31) flatG = 31; else if (flatG < 0) flatG = 0;
+        if (flatB > 31) flatB = 31; else if (flatB < 0) flatB = 0;
+        if (polyMode == 2) {
+            const u16 tc = g_hw3d.toonTable[flatR & 31];
+            if (toonHighlight) {
+                flatR = std::min(31, flatR + (int)(tc & 31u));
+                flatG = std::min(31, flatG + (int)((tc >> 5) & 31u));
+                flatB = std::min(31, flatB + (int)((tc >> 10) & 31u));
+            } else {
+                flatR = (int)(tc & 31u);
+                flatG = (int)((tc >> 5) & 31u);
+                flatB = (int)((tc >> 10) & 31u);
+            }
+        }
+        flatRgb565 = Rgb5ToRgb565(flatR, flatG, flatB);
+    } else {
+        const float aR = a.rW - c.rW, bR = b.rW - c.rW;
+        const float aG = a.gW - c.gW, bG = b.gW - c.gW;
+        const float aB = a.bW - c.bW, bB = b.bW - c.bW;
+        dRW_dx = aR * l0x + bR * l1x; dRW_dy = aR * l0y + bR * l1y;
+        rWRow = c.rW + aR * l0Start + bR * l1Start;
+        dGW_dx = aG * l0x + bG * l1x; dGW_dy = aG * l0y + bG * l1y;
+        gWRow = c.gW + aG * l0Start + bG * l1Start;
+        dBW_dx = aB * l0x + bB * l1x; dBW_dy = aB * l0y + bB * l1y;
+        bWRow = c.bW + aB * l0Start + bB * l1Start;
+    }
+
+    const bool needWAfterZ = !wBuf && (useTex || !flatCol);
 
     u16*   const baseCol  = (scale == 1) ? g_hw3d.frameColor : g_hw3d.hiColor.data();
     u8*    const baseAlp  = (scale == 1) ? g_hw3d.frameAlpha : g_hw3d.hiAlpha.data();
@@ -1219,18 +1370,53 @@ static void RasterTriangle(const ScrVert& v0, const ScrVert& v1, const ScrVert& 
         u8*    dstTpid = baseTpid + rowOff;
 
         float w0 = w0Row, w1 = w1Row, w2 = w2Row;
+        float invW = 0.0f, zVal = 0.0f, uW = 0.0f, vW = 0.0f;
+        float rW = 0.0f, gW = 0.0f, bW = 0.0f;
+        bool entered = false;
+
         for (int x = minX; x <= maxX; ++x, w0 += d0x, w1 += d1x, w2 += d2x) {
-            if (w0 < 0.0f || w1 < 0.0f || w2 < 0.0f) continue;
+            if (w0 < th0 || w1 < th1 || w2 < th2) {
+                if (entered) break;
+                continue;
+            }
+            if (!entered) {
+                entered = true;
+                const float dx = (float)(x - minX);
+                invW = invWRow + dx * dInvW_dx;
+                if (!wBuf) zVal = zRow + dx * dZ_dx;
+                if (useTex) {
+                    uW = uWRow + dx * dUW_dx;
+                    vW = vWRow + dx * dVW_dx;
+                }
+                if (!flatCol) {
+                    rW = rWRow + dx * dRW_dx;
+                    gW = gWRow + dx * dGW_dx;
+                    bW = bWRow + dx * dBW_dx;
+                }
+            } else {
+                invW += dInvW_dx;
+                if (!wBuf) zVal += dZ_dx;
+                if (useTex) {
+                    uW += dUW_dx;
+                    vW += dVW_dx;
+                }
+                if (!flatCol) {
+                    rW += dRW_dx;
+                    gW += dGW_dx;
+                    bW += dBW_dx;
+                }
+            }
 
-            const float l0 = w0 * invArea;
-            const float l1 = w1 * invArea;
-            const float l2 = w2 * invArea;
-
-            const float invW = l0 * a.invW + l1 * b.invW + l2 * c.invW;
             if (invW <= 1e-8f) continue;
-            const float w = 1.0f / invW;
-            const float depth = g_hw3d.wBuffering ? w : (l0 * a.depth + l1 * b.depth + l2 * c.depth);
-            const float eqTol = g_hw3d.wBuffering ? std::max(256.0f, dstZ[x] * 0.002f) : 0.002f;
+            float w = 0.0f;
+            float depth;
+            if (wBuf) {
+                w = 1.0f / invW;
+                depth = w;
+            } else {
+                depth = zVal;
+            }
+            const float eqTol = wBuf ? std::max(256.0f, dstZ[x] * 0.002f) : 0.002f;
             const bool depthPass = equalDepth ? (std::fabs(depth - dstZ[x]) <= eqTol) : (depth < dstZ[x]);
 
             if (polyMode == 3) {
@@ -1247,35 +1433,41 @@ static void RasterTriangle(const ScrVert& v0, const ScrVert& v1, const ScrVert& 
                 if (isTranslucent && dstTpid[x] == polyId) continue;
             }
 
-            int vr = (int)((l0 * a.rW + l1 * b.rW + l2 * c.rW) * w + 0.5f);
-            int vg = (int)((l0 * a.gW + l1 * b.gW + l2 * c.gW) * w + 0.5f);
-            int vb = (int)((l0 * a.bW + l1 * b.bW + l2 * c.bW) * w + 0.5f);
-            if (vr > 31) vr = 31; else if (vr < 0) vr = 0;
-            if (vg > 31) vg = 31; else if (vg < 0) vg = 0;
-            if (vb > 31) vb = 31; else if (vb < 0) vb = 0;
+            if (needWAfterZ) w = 1.0f / invW;
 
-            int fr = vr, fg = vg, fb = vb;
-            int fa = (polyAlpha == 0) ? 31 : polyAlpha;
-
-            if (polyMode == 2) {
-                const u16 tc = g_hw3d.toonTable[vr & 31];
-                if (g_hw3d.disp3dCnt & 2u) {
-                    vr = std::min(31, vr + (int)(tc & 31u));
-                    vg = std::min(31, vg + (int)((tc >> 5) & 31u));
-                    vb = std::min(31, vb + (int)((tc >> 10) & 31u));
-                } else {
-                    vr = (int)(tc & 31u);
-                    vg = (int)((tc >> 5) & 31u);
-                    vb = (int)((tc >> 10) & 31u);
+            int vr, vg, vb, fr, fg, fb;
+            int fa = baseAlpha;
+            if (flatCol) {
+                vr = fr = flatR;
+                vg = fg = flatG;
+                vb = fb = flatB;
+            } else {
+                vr = (int)(rW * w + 0.5f);
+                vg = (int)(gW * w + 0.5f);
+                vb = (int)(bW * w + 0.5f);
+                if (vr > 31) vr = 31; else if (vr < 0) vr = 0;
+                if (vg > 31) vg = 31; else if (vg < 0) vg = 0;
+                if (vb > 31) vb = 31; else if (vb < 0) vb = 0;
+                if (polyMode == 2) {
+                    const u16 tc = g_hw3d.toonTable[vr & 31];
+                    if (toonHighlight) {
+                        vr = std::min(31, vr + (int)(tc & 31u));
+                        vg = std::min(31, vg + (int)((tc >> 5) & 31u));
+                        vb = std::min(31, vb + (int)((tc >> 10) & 31u));
+                    } else {
+                        vr = (int)(tc & 31u);
+                        vg = (int)((tc >> 5) & 31u);
+                        vb = (int)((tc >> 10) & 31u);
+                    }
                 }
                 fr = vr; fg = vg; fb = vb;
             }
 
             if (useTex) {
-                const int tu = (int)std::floor((l0 * a.uW + l1 * b.uW + l2 * c.uW) * w);
-                const int tvC = (int)std::floor((l0 * a.vW + l1 * b.vW + l2 * c.vW) * w);
+                const int tu = (int)std::floor(uW * w);
+                const int tvC = (int)std::floor(vW * w);
                 int tr = 31, tg = 31, tb = 31, ta = 31;
-                SampleTexture(tv, pr.texParam, pr.plttBase, tu, tvC, tr, tg, tb, ta);
+                texSampler.Sample(tu, tvC, tr, tg, tb, ta);
                 if (ta == 0) continue;
                 if (polyMode == 1) {  // Decal
                     fr = (tr * ta + vr * (31 - ta)) / 31;
@@ -1306,7 +1498,7 @@ static void RasterTriangle(const ScrVert& v0, const ScrVert& v1, const ScrVert& 
                 else dstPid[x] = polyId;
                 if (xluDepthWr) dstZ[x] = depth;
             } else {
-                dstCol[x] = Rgb5ToRgb565(fr, fg, fb);
+                dstCol[x] = (flatCol && !useTex) ? flatRgb565 : Rgb5ToRgb565(fr, fg, fb);
                 dstAlp[x] = (u8)fa;
                 dstFog[x] = polyFog;
                 if (!isTranslucent || polyMode == 3) {
@@ -1321,44 +1513,88 @@ static void RasterTriangle(const ScrVert& v0, const ScrVert& v1, const ScrVert& 
         w0Row += d0y;
         w1Row += d1y;
         w2Row += d2y;
+        invWRow += dInvW_dy;
+        if (!wBuf) zRow += dZ_dy;
+        if (useTex) {
+            uWRow += dUW_dy;
+            vWRow += dVW_dy;
+        }
+        if (!flatCol) {
+            rWRow += dRW_dy;
+            gWRow += dGW_dy;
+            bWRow += dBW_dy;
+        }
     }
 }
 
 // R1862: GBATEK 硬件边缘描边后处理（DISP3DCNT bit5=1，利用 PolyID 与深度差勾勒卡通轮廓）
 static void ApplyEdgeMarking(u16* col, const u8* alp, const float* zBuf, const u8* pid, int rw, int rh)
 {
+    if (rw <= 0 || rh <= 0) return;
     const bool aaBlend = (g_hw3d.disp3dCnt & (1u << 4)) != 0;
-    for (int y = 0; y < rh; ++y) {
-        const size_t row = (size_t)y * (size_t)rw;
-        for (int x = 0; x < rw; ++x) {
+    const float zEps = g_hw3d.wBuffering ? 1.0f : 1e-4f;
+    const size_t stride = (size_t)rw;
+
+    u16 edge565[8];
+    int edgeR[8], edgeG[8], edgeB[8];
+    for (int i = 0; i < 8; ++i) {
+        const u16 ec15 = g_hw3d.edgeColors[i];
+        edgeR[i] = (int)(ec15 & 31u);
+        edgeG[i] = (int)((ec15 >> 5) & 31u);
+        edgeB[i] = (int)((ec15 >> 10) & 31u);
+        edge565[i] = Rgb5ToRgb565(edgeR[i], edgeG[i], edgeB[i]);
+    }
+
+    auto markPixel = [&](size_t idx, u8 myPid) {
+        const u32 ei = (myPid >> 3) & 7u;
+        if (aaBlend) {
+            const u16 sc = col[idx];
+            const int sr = (sc >> 11) & 31;
+            const int sg = (sc >> 6) & 31;
+            const int sb = sc & 31;
+            col[idx] = Rgb5ToRgb565((edgeR[ei] + sr) >> 1, (edgeG[ei] + sg) >> 1, (edgeB[ei] + sb) >> 1);
+        } else {
+            col[idx] = edge565[ei];
+        }
+    };
+
+    // 内区 [1..rw-2] x [1..rh-2]：无逐像素边界判断
+    for (int y = 1; y < rh - 1; ++y) {
+        const size_t row = (size_t)y * stride;
+        for (int x = 1; x < rw - 1; ++x) {
             const size_t idx = row + (size_t)x;
             if (alp[idx] == 0) continue;
             const u8 myPid = pid[idx];
-            const float myZ = zBuf[idx];
-            bool isEdge = false;
-            auto checkNbr = [&](size_t ni) {
-                if (pid[ni] != myPid && zBuf[ni] > myZ + 1e-4f) isEdge = true;
-            };
-            if (x > 0)      checkNbr(idx - 1u);
-            if (!isEdge && x + 1 < rw) checkNbr(idx + 1u);
-            if (!isEdge && y > 0)      checkNbr(idx - (size_t)rw);
-            if (!isEdge && y + 1 < rh) checkNbr(idx + (size_t)rw);
-            if (!isEdge) continue;
-
-            const u16 ec15 = g_hw3d.edgeColors[(myPid >> 3) & 7u];
-            const int er = (int)(ec15 & 31u);
-            const int eg = (int)((ec15 >> 5) & 31u);
-            const int eb = (int)((ec15 >> 10) & 31u);
-            if (aaBlend) {
-                const u16 sc = col[idx];
-                const int sr = (sc >> 11) & 31;
-                const int sg = (sc >> 6) & 31;
-                const int sb = sc & 31;
-                col[idx] = Rgb5ToRgb565((er + sr) >> 1, (eg + sg) >> 1, (eb + sb) >> 1);
-            } else {
-                col[idx] = Rgb5ToRgb565(er, eg, eb);
+            const float thresh = zBuf[idx] + zEps;
+            if ((pid[idx - 1u]     != myPid && zBuf[idx - 1u]     > thresh) ||
+                (pid[idx + 1u]     != myPid && zBuf[idx + 1u]     > thresh) ||
+                (pid[idx - stride] != myPid && zBuf[idx - stride] > thresh) ||
+                (pid[idx + stride] != myPid && zBuf[idx + stride] > thresh)) {
+                markPixel(idx, myPid);
             }
         }
+    }
+
+    // 外圈边界像素
+    auto checkBorder = [&](int x, int y) {
+        const size_t idx = (size_t)y * stride + (size_t)x;
+        if (alp[idx] == 0) return;
+        const u8 myPid = pid[idx];
+        const float thresh = zBuf[idx] + zEps;
+        bool isEdge = false;
+        if (x > 0      && pid[idx - 1u]     != myPid && zBuf[idx - 1u]     > thresh) isEdge = true;
+        else if (x + 1 < rw && pid[idx + 1u]     != myPid && zBuf[idx + 1u]     > thresh) isEdge = true;
+        else if (y > 0      && pid[idx - stride] != myPid && zBuf[idx - stride] > thresh) isEdge = true;
+        else if (y + 1 < rh && pid[idx + stride] != myPid && zBuf[idx + stride] > thresh) isEdge = true;
+        if (isEdge) markPixel(idx, myPid);
+    };
+    for (int x = 0; x < rw; ++x) {
+        checkBorder(x, 0);
+        if (rh > 1) checkBorder(x, rh - 1);
+    }
+    for (int y = 1; y < rh - 1; ++y) {
+        checkBorder(0, y);
+        if (rw > 1) checkBorder(rw - 1, y);
     }
 }
 
@@ -1367,40 +1603,37 @@ static void ApplyFog(u16* col, u8* alp, const float* zBuf, const u8* fogFlag, in
 {
     const bool alphaOnly = (g_hw3d.disp3dCnt & (1u << 6)) != 0;
     const int fogShift = (int)((g_hw3d.disp3dCnt >> 8) & 15u);
-    const int fogStep = (fogShift <= 10) ? (0x400 >> fogShift) : 1;
+    const int stepBits = (fogShift <= 10) ? (10 - fogShift) : 0;
+    const int fogStep = 1 << stepBits;
+    const int stepMask = fogStep - 1;
     const int fogOff = (int)g_hw3d.fogOffset;
     const int fr = (int)(g_hw3d.fogColor & 31u);
     const int fg = (int)((g_hw3d.fogColor >> 5) & 31u);
     const int fb = (int)((g_hw3d.fogColor >> 10) & 31u);
     const int fa = (int)((g_hw3d.fogColor >> 16) & 31u);
+    const float zScale = g_hw3d.wBuffering ? (32767.0f / 65536.0f) : 32767.0f;
 
     const size_t total = (size_t)rw * (size_t)rh;
     for (size_t i = 0; i < total; ++i) {
         if (!fogFlag[i]) continue;
         if (alp[i] == 0 && fa == 0) continue;
 
-        int z15;
-        if (g_hw3d.wBuffering) {
-            const float wz = std::min(1.0f, std::max(0.0f, zBuf[i] / 65536.0f));
-            z15 = (int)(wz * 32767.0f);
-        } else {
-            const float nz = std::min(1.0f, std::max(0.0f, zBuf[i]));
-            z15 = (int)(nz * 32767.0f);
-        }
+        const float scaledZ = zBuf[i] * zScale;
+        const int z15 = (scaledZ <= 0.0f) ? 0 : ((scaledZ >= 32767.0f) ? 32767 : (int)scaledZ);
 
         int density = 0;
         if (z15 <= fogOff) {
             density = g_hw3d.fogTable[0] & 127;
         } else {
             const int diff = z15 - fogOff;
-            const int idx = diff / fogStep;
+            const int idx = diff >> stepBits;
             if (idx >= 31) {
                 density = g_hw3d.fogTable[31] & 127;
             } else {
-                const int rem = diff - idx * fogStep;
+                const int rem = diff & stepMask;
                 const int d0 = g_hw3d.fogTable[idx] & 127;
                 const int d1 = g_hw3d.fogTable[idx + 1] & 127;
-                density = d0 + ((d1 - d0) * rem) / fogStep;
+                density = (d0 * (fogStep - rem) + d1 * rem) >> stepBits;
             }
         }
         if (density <= 0) continue;
@@ -1421,13 +1654,18 @@ static void ApplyFog(u16* col, u8* alp, const float* zBuf, const u8* fogFlag, in
     }
 }
 
-// R1862: 2x/3x 高清 3D 缓冲 SSAA 盒式降采样到 256x192（供 2D 合成层与截图共享抗锯齿画质）
+// R1862: 2x/3x 高清 3D 缓冲 SSAA 盒式降采样到 256x192（定点数倒数表消除每像素整数除法）
 static void DownsampleHiTo1x(int scale)
 {
+    static constexpr u32 kRecip[10] = {
+        0u, 65536u, 32768u, 21846u, 16384u, 13108u, 10923u, 9363u, 8192u, 7282u
+    };
     const int rw = kW * scale;
     const u16* srcC = g_hw3d.hiColor.data();
     const u8*  srcA = g_hw3d.hiAlpha.data();
     const int div = scale * scale;
+    const int divHalf = div >> 1;
+    const u32 divRecip = kRecip[div];
 
     for (int y = 0; y < kH; ++y) {
         for (int x = 0; x < kW; ++x) {
@@ -1451,10 +1689,13 @@ static void DownsampleHiTo1x(int scale)
                 g_hw3d.frameColor[idx] = 0;
                 g_hw3d.frameAlpha[idx] = 0;
             } else {
-                g_hw3d.frameColor[idx] = Rgb5ToRgb565((sumR + covCnt / 2) / covCnt,
-                                                      (sumG + covCnt / 2) / covCnt,
-                                                      (sumB + covCnt / 2) / covCnt);
-                g_hw3d.frameAlpha[idx] = (u8)((sumA + div / 2) / div);
+                const int half = covCnt >> 1;
+                const u32 rec = kRecip[covCnt];
+                const int r5 = (int)(((u32)(sumR + half) * rec) >> 16);
+                const int g5 = (int)(((u32)(sumG + half) * rec) >> 16);
+                const int b5 = (int)(((u32)(sumB + half) * rec) >> 16);
+                g_hw3d.frameColor[idx] = Rgb5ToRgb565(r5, g5, b5);
+                g_hw3d.frameAlpha[idx] = (u8)(((u32)(sumA + divHalf) * divRecip) >> 16);
             }
         }
     }
@@ -1472,6 +1713,22 @@ static void RenderSubmittedFrame(const NDS& nds)
     g_hw3d.lastPolyCount = (u32)g_hw3d.renderList.size();
     g_hw3d.lastTriDrawn = 0;
 
+    // 预扫 renderList，按需清理阴影模板与半透明 PolyID 缓冲
+    bool hasShadow = false;
+    bool hasXlu = false;
+    for (const PolyRec& pr : g_hw3d.renderList) {
+        const int polyMode = (int)((pr.attr >> 4) & 3u);
+        const int polyAlpha = (int)((pr.attr >> 16) & 31u);
+        const int texFmt = (int)((pr.texParam >> 26) & 7u);
+        if (polyMode == 3) {
+            hasShadow = true;
+            hasXlu = true;
+        } else if ((polyAlpha > 0 && polyAlpha < 31) || (texFmt == 1 || texFmt == 6)) {
+            hasXlu = true;
+        }
+        if (hasShadow && hasXlu) break;
+    }
+
     // 1. 清屏（严格按 CLEAR_COLOR bits 16..20 决定背景 Alpha：0 = 透明露出 2D 背景层！）
     const u16 clrRgb = Bgr555ToRgb565((u16)(g_hw3d.clearColor & 0x7FFFu));
     const u8  clrAlp = (u8)((g_hw3d.clearColor >> 16) & 31u);
@@ -1486,8 +1743,8 @@ static void RenderSubmittedFrame(const NDS& nds)
 
     u16* const dstCol = (sc == 1) ? g_hw3d.frameColor : g_hw3d.hiColor.data();
     u8*  const dstAlp = (sc == 1) ? g_hw3d.frameAlpha : g_hw3d.hiAlpha.data();
-    std::fill(g_hw3d.hiStencil.begin(), g_hw3d.hiStencil.end(), (u8)0u);
-    std::fill(g_hw3d.hiTransPid.begin(), g_hw3d.hiTransPid.end(), (u8)0xFFu);
+    if (hasShadow) std::memset(g_hw3d.hiStencil.data(), 0, total);
+    if (hasXlu)    std::memset(g_hw3d.hiTransPid.data(), 0xFF, total);
     if (useClrImg && tv.texSlot[2] && tv.texSlot[3]) {
         const u32 ofsX = g_hw3d.clrImgOfs & 0xFFu;
         const u32 ofsY = (g_hw3d.clrImgOfs >> 8) & 0xFFu;
@@ -1511,20 +1768,19 @@ static void RenderSubmittedFrame(const NDS& nds)
             }
         }
     } else {
-        for (size_t i = 0; i < total; ++i) {
-            dstCol[i] = clrRgb;
-            dstAlp[i] = clrAlp;
-            g_hw3d.hiDepth[i] = clrZ;
-            g_hw3d.hiPolyId[i] = clrPid;
-            g_hw3d.hiFogFlag[i] = clrFog;
-        }
+        std::fill_n(dstCol, total, clrRgb);
+        std::memset(dstAlp, clrAlp, total);
+        std::fill_n(g_hw3d.hiDepth.data(), total, clrZ);
+        std::memset(g_hw3d.hiPolyId.data(), clrPid, total);
+        std::memset(g_hw3d.hiFogFlag.data(), clrFog, total);
     }
 
     if (!g_hw3d.renderList.empty()) {
         const float fScale = (float)sc;
+        const int numPasses = hasXlu ? 2 : 1;
 
         // 2. 两趟光栅化：先不透明多边形，后半透明与阴影体积多边形
-        for (int pass = 0; pass < 2; ++pass) {
+        for (int pass = 0; pass < numPasses; ++pass) {
             for (const PolyRec& pr : g_hw3d.renderList) {
                 const int polyMode = (int)((pr.attr >> 4) & 3u);
                 const int polyAlpha = (int)((pr.attr >> 16) & 31u);
@@ -1554,6 +1810,9 @@ static void RenderSubmittedFrame(const NDS& nds)
                     sv[i].invW = invW;
                     sv[i].uW = clipped[i].u * invW;
                     sv[i].vW = clipped[i].v * invW;
+                    sv[i].r = clipped[i].r;
+                    sv[i].g = clipped[i].g;
+                    sv[i].b = clipped[i].b;
                     sv[i].rW = clipped[i].r * invW;
                     sv[i].gW = clipped[i].g * invW;
                     sv[i].bW = clipped[i].b * invW;
@@ -1617,75 +1876,102 @@ void Record2dMask(const u16* bg0Under2d, const u8* finalTag, u16 masterBrightA)
 
 void BuildHiResComposite(const u16* base256x192, u16* outHiRes, int scale)
 {
-    if (!base256x192 || !outHiRes || scale < 2 || scale > 3) return;
+    if (!base256x192 || !outHiRes || scale < 2 || scale > 6) return;
     const int rw = kW * scale;
-    const int rh = kH * scale;
-    const bool useHi3d = g_hw3d.hasFrame && g_hw3d.lastScale == scale && !g_hw3d.hiColor.empty();
-    const u16* hiC = useHi3d ? g_hw3d.hiColor.data() : nullptr;
-    const u8*  hiA = useHi3d ? g_hw3d.hiAlpha.data() : nullptr;
+    const int hiSc = g_hw3d.lastScale;
+    const bool useHi3d = g_hw3d.hasFrame && hiSc >= 2 && !g_hw3d.hiColor.empty();
+
+    // 直接将完整的 base256x192 放大写入 outHiRes：
+    // 消除 mixed2d/bgHi 中间缓冲与 884KB memcpy，且避免 2D UI 边缘混入黑色 savedUnder2d 产生暗边晕圈
+    NdsUpscale2DHiRes(base256x192, kW, kH, scale, outHiRes);
+    if (!useHi3d) return;
+
+    const u16* hiC = g_hw3d.hiColor.data();
+    const u8*  hiA = g_hw3d.hiAlpha.data();
+    const int hiW = g_hw3d.hiW;
+    const bool hasMask = g_hw3d.has2dMask;
 
     const int mbMode = (g_hw3d.savedMasterBrightA >> 14) & 3;
     int mbEv = g_hw3d.savedMasterBrightA & 0x1F;
     if (mbEv > 16) mbEv = 16;
+    const bool doMb = (mbMode == 1 || mbMode == 2) && (mbEv > 0);
 
-    // R1895: 先把"3D 透明处应显示的 2D 底色"按原生像素混成一张底图，再统一做边缘自适应 3× 放大。
-    // 这样 2D 顶层遮挡、3D 透明回退、部分 alpha 都从同一张高清底图上取色，不会出现方块补丁。
-    static std::vector<u16> mixed2d;
-    static std::vector<u16> bgHi;
-    mixed2d.resize((size_t)kW * kH);
-    bgHi.resize((size_t)rw * rh);
-    for (int y = 0; y < kH; ++y) {
-        for (int x = 0; x < kW; ++x) {
-            const int idx1 = y * kW + x;
-            const bool topIs3d = useHi3d && (!g_hw3d.has2dMask || g_hw3d.savedTag[idx1] == 0u);
-            mixed2d[(size_t)idx1] = topIs3d && g_hw3d.has2dMask
-                                  ? g_hw3d.savedUnder2d[idx1]
-                                  : base256x192[idx1];
+    auto applyMb = [&](u16 pix) -> u16 {
+        int r = (pix >> 11) & 31, g = (pix >> 5) & 63, b = pix & 31;
+        if (mbMode == 1) {
+            r += (31 - r) * mbEv / 16;
+            g += (63 - g) * mbEv / 16;
+            b += (31 - b) * mbEv / 16;
+        } else {
+            r -= r * mbEv / 16;
+            g -= g * mbEv / 16;
+            b -= b * mbEv / 16;
         }
-    }
-    NdsUpscale2DHiRes(mixed2d.data(), kW, kH, scale, bgHi.data());
-    std::memcpy(outHiRes, bgHi.data(), (size_t)rw * rh * sizeof(u16));
-    if (!useHi3d) return;
+        return (u16)((r << 11) | (g << 5) | b);
+    };
+
+    int subMap[6];
+    for (int s = 0; s < scale; ++s) subMap[s] = (s * hiSc) / scale;
+    const bool sameScale = (scale == hiSc);
 
     for (int y = 0; y < kH; ++y) {
+        const int rowIdx1 = y * kW;
         for (int x = 0; x < kW; ++x) {
-            const int idx1 = y * kW + x;
-            const bool topIs3d = !g_hw3d.has2dMask || g_hw3d.savedTag[idx1] == 0u;
-            if (!topIs3d) continue;
-            for (int sy = 0; sy < scale; ++sy) {
-                u16* dstRow = outHiRes + (size_t)(y * scale + sy) * (size_t)rw + (size_t)(x * scale);
-                const size_t hiRow = (size_t)(y * scale + sy) * (size_t)rw + (size_t)(x * scale);
-                for (int sx = 0; sx < scale; ++sx) {
-                    const u8 alp = hiA[hiRow + (size_t)sx];
-                    const u16 bg = bgHi[hiRow + (size_t)sx];
-                    u16 pix;
-                    if (alp == 0) {
-                        pix = bg;
-                    } else if (alp >= 31) {
-                        pix = hiC[hiRow + (size_t)sx];
-                    } else {
-                        const u16 sc = hiC[hiRow + (size_t)sx];
-                        const int sr = (sc >> 11) & 31, sg = (sc >> 5) & 63, sb = sc & 31;
-                        const int dr = (bg >> 11) & 31, dg = (bg >> 5) & 63, db = bg & 31;
-                        const int r5 = (sr * (alp + 1) + dr * (31 - alp)) >> 5;
-                        const int g6 = (sg * (alp + 1) + dg * (31 - alp)) >> 5;
-                        const int b5 = (sb * (alp + 1) + db * (31 - alp)) >> 5;
-                        pix = (u16)((r5 << 11) | (g6 << 5) | b5);
-                    }
-                    if (mbMode && mbEv) {
-                        int r = (pix >> 11) & 31, g = (pix >> 5) & 63, b = pix & 31;
-                        if (mbMode == 1) {
-                            r += (31 - r) * mbEv / 16;
-                            g += (63 - g) * mbEv / 16;
-                            b += (31 - b) * mbEv / 16;
-                        } else if (mbMode == 2) {
-                            r -= r * mbEv / 16;
-                            g -= g * mbEv / 16;
-                            b -= b * mbEv / 16;
+            const int idx1 = rowIdx1 + x;
+            if (hasMask && g_hw3d.savedTag[idx1] != 0u) continue;
+            const u16 under2d = hasMask ? g_hw3d.savedUnder2d[idx1] : 0u;
+
+            if (sameScale) {
+                for (int sy = 0; sy < scale; ++sy) {
+                    const size_t hiRow = (size_t)(y * scale + sy) * (size_t)rw + (size_t)(x * scale);
+                    u16* dstRow = outHiRes + hiRow;
+                    for (int sx = 0; sx < scale; ++sx) {
+                        const u8 alp = hiA[hiRow + (size_t)sx];
+                        u16 pix;
+                        if (alp >= 31) {
+                            pix = hiC[hiRow + (size_t)sx];
+                        } else if (alp == 0) {
+                            pix = hasMask ? under2d : dstRow[sx];
+                        } else {
+                            const u16 bg = hasMask ? under2d : dstRow[sx];
+                            const u16 sc = hiC[hiRow + (size_t)sx];
+                            const int sr = (sc >> 11) & 31, sg = (sc >> 5) & 63, sb = sc & 31;
+                            const int dr = (bg >> 11) & 31, dg = (bg >> 5) & 63, db = bg & 31;
+                            const int r5 = (sr * (alp + 1) + dr * (31 - alp)) >> 5;
+                            const int g6 = (sg * (alp + 1) + dg * (31 - alp)) >> 5;
+                            const int b5 = (sb * (alp + 1) + db * (31 - alp)) >> 5;
+                            pix = (u16)((r5 << 11) | (g6 << 5) | b5);
                         }
-                        pix = (u16)((r << 11) | (g << 5) | b);
+                        if (doMb) pix = applyMb(pix);
+                        dstRow[sx] = pix;
                     }
-                    dstRow[sx] = pix;
+                }
+            } else {
+                for (int sy = 0; sy < scale; ++sy) {
+                    const int hiY = y * hiSc + subMap[sy];
+                    const size_t hiRow = (size_t)hiY * (size_t)hiW + (size_t)(x * hiSc);
+                    u16* dstRow = outHiRes + (size_t)(y * scale + sy) * (size_t)rw + (size_t)(x * scale);
+                    for (int sx = 0; sx < scale; ++sx) {
+                        const size_t hiIdx = hiRow + (size_t)subMap[sx];
+                        const u8 alp = hiA[hiIdx];
+                        u16 pix;
+                        if (alp >= 31) {
+                            pix = hiC[hiIdx];
+                        } else if (alp == 0) {
+                            pix = hasMask ? under2d : dstRow[sx];
+                        } else {
+                            const u16 bg = hasMask ? under2d : dstRow[sx];
+                            const u16 sc = hiC[hiIdx];
+                            const int sr = (sc >> 11) & 31, sg = (sc >> 5) & 63, sb = sc & 31;
+                            const int dr = (bg >> 11) & 31, dg = (bg >> 5) & 63, db = bg & 31;
+                            const int r5 = (sr * (alp + 1) + dr * (31 - alp)) >> 5;
+                            const int g6 = (sg * (alp + 1) + dg * (31 - alp)) >> 5;
+                            const int b5 = (sb * (alp + 1) + db * (31 - alp)) >> 5;
+                            pix = (u16)((r5 << 11) | (g6 << 5) | b5);
+                        }
+                        if (doMb) pix = applyMb(pix);
+                        dstRow[sx] = pix;
+                    }
                 }
             }
         }

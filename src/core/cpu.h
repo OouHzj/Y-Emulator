@@ -88,7 +88,7 @@ public:
         if (i == 15) return pc + (Thumb() ? 4 : 8);
         return r[i];
     }
-    inline void SetFlag(u32 f, bool v) { if (v) cpsr |= f; else cpsr &= ~f; }
+    inline void SetFlag(u32 f, bool v) { cpsr = (cpsr & ~f) | (v ? f : 0u); }
     inline bool GetFlag(u32 f) const { return (cpsr & f) != 0; }
 
     // ---------- 存储体切换 ----------
@@ -148,30 +148,31 @@ public:
         instrCount = 0;
     }
 
-    // 执行预算内的指令；返回实际执行条数
-    u32 Run(u32 budget) {
+    // 冷路径：停机唤醒（noinline 避免日志与异常处理栈帧污染 Run 热循环）
+    [[gnu::noinline]] void HandleHaltWake(u32 irqf) {
+        halted = false;              // 中断事件到来，唤醒（随后按 I 位正常判定是否取中断）
+        haltWakeCnt++;
+        if ((irqf & 1) && (cpsr & FLAG_I)) {
+            haltBlockedI++;
+            if (haltBlockedLogN < 8) {
+                haltBlockedLogN++;
+                LOGW("停机唤醒被 I 屏蔽 cpu%d 停机点PC=0x%08X CPSR=0x%08X 模式=0x%02X LR=0x%08X SP=0x%08X",
+                     cpuIdx, r[15], cpsr, cpsr & 0x1F, r[14], r[13]);
+            }
+            if (g_haltWakeIrq) TakeIRQ();
+        }
+    }
+
+    // 冷路径：带调试探针的慢速执行循环（将 char buf[400] 栈帧与探针判断完全移出常规热路径）
+    [[gnu::noinline]] u32 RunWithDebug(u32 budget) {
         u32 done = 0;
-        // R1817: 将 6 项每指令调试探针折叠为循环外单次判据，常规游玩热路径零额外分支开销
-        const bool dbgAny = (g_guard && g_ringSize && !g_guardFired) ||
-                            (g_ringSize > 0) || (g_pcCountN != 0) ||
-                            (g_pcLogN != 0) || g_traceOn || g_histOn;
         while (done < budget) {
             u32 irqf = bus->IRQLine();
             if (__builtin_expect(halted, 0)) {
-                if (!(irqf & 2)) break;      // 无中断事件：继续休眠，交由系统层推进时间
-                halted = false;              // 中断事件到来，唤醒（随后按 I 位正常判定是否取中断）
-                haltWakeCnt++;
-                if ((irqf & 1) && (cpsr & FLAG_I)) {
-                    haltBlockedI++;
-                    if (haltBlockedLogN < 8) {
-                        haltBlockedLogN++;
-                        LOGW("停机唤醒被 I 屏蔽 cpu%d 停机点PC=0x%08X CPSR=0x%08X 模式=0x%02X LR=0x%08X SP=0x%08X",
-                             cpuIdx, r[15], cpsr, cpsr & 0x1F, r[14], r[13]);
-                    }
-                    if (g_haltWakeIrq) TakeIRQ();
-                }
+                if (!(irqf & 2)) break;
+                HandleHaltWake(irqf);
             }
-            if (__builtin_expect((irqf & 1) && !(cpsr & FLAG_I), 0)) TakeIRQ();   // IRQ 受 CPSR I 位屏蔽
+            if (__builtin_expect((irqf & 1) && !(cpsr & FLAG_I), 0)) TakeIRQ();
             if (__builtin_expect(idleCycles != 0, 0)) {
                 u32 k = idleCycles < (budget - done) ? idleCycles : (budget - done);
                 idleCycles -= k;
@@ -181,91 +182,134 @@ public:
                 continue;
             }
             u32 pc = r[15];
-            if (__builtin_expect(dbgAny, 0)) {
-                if (g_guard && g_ringSize && !g_guardFired) {
-                    u32 pc0 = pc;
-                    bool ok;
-                    if (cpuIdx == 0)
-                        ok = (pc0 < 0x02400000u) || (pc0 >= 0x03000000u && pc0 < 0x03008000u) ||
-                             (pc0 >= 0x08000000u && pc0 < 0x0A000000u) || pc0 >= 0xFFFF0000u;
-                    else
-                        ok = (pc0 < 0x00004000u) ||
-                             (pc0 >= 0x02000000u && pc0 < 0x03000000u) ||
-                             (pc0 >= 0x03000000u && pc0 < 0x03810000u) ||
-                             (pc0 >= 0x08000000u && pc0 < 0x0A000000u);
-                    if (!ok) {
-                        g_guardFired = true;
-                        LogWrite(LogLevel::Warn, "代码区守卫触发: cpu%d PC=0x%08X（已导出 ring_bad.txt）", cpuIdx, pc0);
-                        DumpRing("ring_bad.txt");
-                        halted = true;
-                        break;
-                    }
+            if (g_guard && g_ringSize && !g_guardFired) {
+                u32 pc0 = pc;
+                bool ok;
+                if (cpuIdx == 0)
+                    ok = (pc0 < 0x02400000u) || (pc0 >= 0x03000000u && pc0 < 0x03008000u) ||
+                         (pc0 >= 0x08000000u && pc0 < 0x0A000000u) || pc0 >= 0xFFFF0000u;
+                else
+                    ok = (pc0 < 0x00004000u) ||
+                         (pc0 >= 0x02000000u && pc0 < 0x03000000u) ||
+                         (pc0 >= 0x03000000u && pc0 < 0x03810000u) ||
+                         (pc0 >= 0x08000000u && pc0 < 0x0A000000u);
+                if (!ok) {
+                    g_guardFired = true;
+                    LogWrite(LogLevel::Warn, "代码区守卫触发: cpu%d PC=0x%08X（已导出 ring_bad.txt）", cpuIdx, pc0);
+                    DumpRing("ring_bad.txt");
+                    halted = true;
+                    break;
                 }
-                if (g_ringSize > 0 && cpuIdx == 1 && !g_spGuardFired && pc >= 0x037F0000u &&
-                    (r[13] < 0x02000000u || r[13] > 0x03810000u)) {
-                    g_spGuardFired = true;
-                    LOGW("SP 异常: cpu%d PC=0x%08X SP=0x%08X LR=0x%08X r0=0x%08X r1=0x%08X（已冻结 ring）",
-                         cpuIdx, pc, r[13], r[14], r[0], r[1]);
+            }
+            if (g_ringSize > 0 && cpuIdx == 1 && !g_spGuardFired && pc >= 0x037F0000u &&
+                (r[13] < 0x02000000u || r[13] > 0x03810000u)) {
+                g_spGuardFired = true;
+                LOGW("SP 异常: cpu%d PC=0x%08X SP=0x%08X LR=0x%08X r0=0x%08X r1=0x%08X（已冻结 ring）",
+                     cpuIdx, pc, r[13], r[14], r[0], r[1]);
+                if (r[0] >= 0x02000000u && r[0] < 0x03810000u) {
+                    char buf[400]; int q = 0;
+                    for (int i = 0; i < 20; i++) {
+                        u32 v = bus->Read32(r[0] + i * 4);
+                        q += snprintf(buf + q, sizeof(buf) - q, " %08X", v);
+                    }
+                    LOGI("  上下文块 0x%08X+20字:%s", r[0], buf);
+                }
+                g_ringFrozen = true;
+            }
+            if (g_pcCountN) {
+                for (int i = 0; i < g_pcCountN; i++)
+                    if (pc == g_pcCountAddr[i]) { g_pcCountHit[cpuIdx & 1][i]++; break; }
+            }
+            if (g_pcLogN) {
+                bool hit = false;
+                int hi = -1;
+                for (int i = 0; i < g_pcLogN; i++) if (pc == g_pcLogAddrs[i]) { hit = true; hi = i; break; }
+                static u64 lastSig[8] = {};
+                static int sigInit = 0;
+                u64 sig = ((u64)r[0] << 32) ^ ((u64)r[1] << 16) ^ r[2] ^ ((u64)r[3] << 48) ^ ((u64)r[13] << 4);
+                if (hit && (!(sigInit & (1 << hi)) || lastSig[hi] != sig) && g_pcLogCount < 4000) {
+                    sigInit |= (1 << hi);
+                    lastSig[hi] = sig;
+                    LOGI("PC触发(cpu%d 0x%08X) r0=0x%X r1=0x%X r2=0x%X r3=0x%X r4=0x%X r5=0x%X r6=0x%X r7=0x%X r8=0x%X sp=0x%08X lr=0x%08X",
+                         cpuIdx, pc, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[13], r[14]);
                     if (r[0] >= 0x02000000u && r[0] < 0x03810000u) {
                         char buf[400]; int q = 0;
                         for (int i = 0; i < 20; i++) {
                             u32 v = bus->Read32(r[0] + i * 4);
                             q += snprintf(buf + q, sizeof(buf) - q, " %08X", v);
                         }
-                        LOGI("  上下文块 0x%08X+20字:%s", r[0], buf);
+                        LOGI("  块 0x%08X+20字:%s", r[0], buf);
                     }
-                    g_ringFrozen = true;
                 }
-                if (g_pcCountN) {
-                    for (int i = 0; i < g_pcCountN; i++)
-                        if (pc == g_pcCountAddr[i]) { g_pcCountHit[cpuIdx & 1][i]++; break; }
-                }
-                if (g_pcLogN) {
-                    bool hit = false;
-                    int hi = -1;
-                    for (int i = 0; i < g_pcLogN; i++) if (pc == g_pcLogAddrs[i]) { hit = true; hi = i; break; }
-                    static u64 lastSig[8] = {};
-                    static int sigInit = 0;
-                    u64 sig = ((u64)r[0] << 32) ^ ((u64)r[1] << 16) ^ r[2] ^ ((u64)r[3] << 48) ^ ((u64)r[13] << 4);
-                    if (hit && (!(sigInit & (1 << hi)) || lastSig[hi] != sig) && g_pcLogCount < 4000) {
-                        sigInit |= (1 << hi);
-                        lastSig[hi] = sig;
-                        LOGI("PC触发(cpu%d 0x%08X) r0=0x%X r1=0x%X r2=0x%X r3=0x%X r4=0x%X r5=0x%X r6=0x%X r7=0x%X r8=0x%X sp=0x%08X lr=0x%08X",
-                             cpuIdx, pc, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[13], r[14]);
-                        if (r[0] >= 0x02000000u && r[0] < 0x03810000u) {
-                            char buf[400]; int q = 0;
-                            for (int i = 0; i < 20; i++) {
-                                u32 v = bus->Read32(r[0] + i * 4);
-                                q += snprintf(buf + q, sizeof(buf) - q, " %08X", v);
-                            }
-                            LOGI("  块 0x%08X+20字:%s", r[0], buf);
-                        }
-                    }
-                    if (hit) { g_pcLogCount++; g_ringFrozen = true; }
-                }
+                if (hit) { g_pcLogCount++; g_ringFrozen = true; }
             }
             if (Thumb()) {
                 u16 op = bus->Read16(pc & ~1u);
                 r[15] = pc + 2;
-                if (__builtin_expect(dbgAny, 0)) {
-                    g_curCpsr[cpuIdx] = cpsr;
-                    if (g_traceOn || g_ringSize) TraceInstr(cpuIdx, pc, op, true, r);
-                }
+                g_curCpsr[cpuIdx] = cpsr;
+                if (g_traceOn || g_ringSize) TraceInstr(cpuIdx, pc, op, true, r);
                 ExecThumb(op);
             } else {
                 u32 op = bus->Read32(pc & ~3u);
                 r[15] = pc + 4;
-                if (__builtin_expect(dbgAny, 0)) {
-                    g_curCpsr[cpuIdx] = cpsr;
-                    if (g_traceOn || g_ringSize) TraceInstr(cpuIdx, pc, op, false, r);
-                }
+                g_curCpsr[cpuIdx] = cpsr;
+                if (g_traceOn || g_ringSize) TraceInstr(cpuIdx, pc, op, false, r);
                 ExecARM(op);
             }
             instrCount++;
             done++;
             bus->Tick(1);
-            if (__builtin_expect(dbgAny && g_histOn && (instrCount & 15) == 0, 0)) HistAdd(cpuIdx, pc);
+            if (g_histOn && (instrCount & 15) == 0) HistAdd(cpuIdx, pc);
         }
+        return done;
+    }
+
+    // 执行预算内的指令；返回实际执行条数
+    u32 Run(u32 budget) {
+        // 将 6 项调试探针一次性隔离开，常规游玩热路径零栈帧膨胀、零调试分支
+        const bool dbgAny = (g_guard && g_ringSize && !g_guardFired) ||
+                            (g_ringSize > 0) || (g_pcCountN != 0) ||
+                            (g_pcLogN != 0) || g_traceOn || g_histOn;
+        if (__builtin_expect(dbgAny, 0)) return RunWithDebug(budget);
+
+        BusT* const b = this->bus;
+        u32 done = 0;
+        while (done < budget) {
+            u32 irqf = b->IRQLine();
+            if (__builtin_expect(halted, 0)) {
+                if (!(irqf & 2)) break;      // 无中断事件：继续休眠，交由系统层推进时间
+                HandleHaltWake(irqf);
+            }
+            if (__builtin_expect((irqf & 1) && !(cpsr & FLAG_I), 0)) TakeIRQ();   // IRQ 受 CPSR I 位屏蔽
+            if (__builtin_expect(idleCycles != 0, 0)) {
+                u32 k = idleCycles < (budget - done) ? idleCycles : (budget - done);
+                idleCycles -= k;
+                done += k;
+                b->Tick(k);
+                continue;
+            }
+            u32 pc = r[15];
+            if (Thumb()) {
+                u16 op = b->Read16(pc & ~1u);
+                if (__builtin_expect(op == 0xE7FEu && (pc & 1u) == 0u && b->CanFastIdleSpin(), 0)) {
+                    done = budget;
+                    break;
+                }
+                r[15] = pc + 2;
+                ExecThumb(op);
+            } else {
+                u32 op = b->Read32(pc & ~3u);
+                if (__builtin_expect(op == 0xEAFFFFFEu && (pc & 3u) == 0u && b->CanFastIdleSpin(), 0)) {
+                    done = budget;
+                    break;
+                }
+                r[15] = pc + 4;
+                ExecARM(op);
+            }
+            done++;
+            b->Tick(1);
+        }
+        instrCount += done;
         return done;
     }
 
@@ -362,26 +406,15 @@ public:
     }
     inline void BranchToKeepState(u32 target) { r[15] = target & ~1u; cpsr &= ~FLAG_T; }
 
-    // 条件判断
+    // 条件判断（32 字节无分支位掩码查找表，NZCV = cpsr >> 28）
     inline bool Cond(u32 cond) const {
-        switch (cond) {
-            case 0x0: return GetFlag(FLAG_Z);
-            case 0x1: return !GetFlag(FLAG_Z);
-            case 0x2: return GetFlag(FLAG_C);
-            case 0x3: return !GetFlag(FLAG_C);
-            case 0x4: return GetFlag(FLAG_N);
-            case 0x5: return !GetFlag(FLAG_N);
-            case 0x6: return GetFlag(FLAG_V);
-            case 0x7: return !GetFlag(FLAG_V);
-            case 0x8: return GetFlag(FLAG_C) && !GetFlag(FLAG_Z);
-            case 0x9: return !GetFlag(FLAG_C) || GetFlag(FLAG_Z);
-            case 0xA: return GetFlag(FLAG_N) == GetFlag(FLAG_V);
-            case 0xB: return GetFlag(FLAG_N) != GetFlag(FLAG_V);
-            case 0xC: return !GetFlag(FLAG_Z) && (GetFlag(FLAG_N) == GetFlag(FLAG_V));
-            case 0xD: return GetFlag(FLAG_Z) || (GetFlag(FLAG_N) != GetFlag(FLAG_V));
-            case 0xE: return true;
-            default:  return false;  // 0xF: NV
-        }
+        static constexpr u16 kCondLut[16] = {
+            0xF0F0u, 0x0F0Fu, 0xCCCCu, 0x3333u,
+            0xFF00u, 0x00FFu, 0xAAAAu, 0x5555u,
+            0x0C0Cu, 0xF3F3u, 0xAA55u, 0x55AAu,
+            0x0A05u, 0xF5FAu, 0xFFFFu, 0x0000u
+        };
+        return ((kCondLut[cond] >> (cpsr >> 28)) & 1u) != 0;
     }
 
     // 移位（返回结果，carry 通过引用）
@@ -407,31 +440,40 @@ public:
         }
     }
 
-    // 逻辑运算标志
-    inline u32 SetNZ(u32 v) { SetFlag(FLAG_N, v >> 31); SetFlag(FLAG_Z, v == 0); return v; }
-    // 加法及标志
+    // 逻辑运算标志（单次无分支写回 CPSR；FLAG_N == 0x80000000u）
+    inline u32 SetNZ(u32 v) {
+        cpsr = (cpsr & ~(FLAG_N | FLAG_Z)) | (v & FLAG_N) | (v == 0u ? FLAG_Z : 0u);
+        return v;
+    }
+    // 加法及标志（单次无分支构造 NZCV）
     inline u32 AddWithCarry(u32 a, u32 b, u32 cin, bool setFlags) {
         u64 res = (u64)a + b + cin;
         u32 outv = (u32)res;
         if (setFlags) {
-            SetFlag(FLAG_C, res > 0xFFFFFFFF);
-            SetFlag(FLAG_V, ((~(a ^ b) & (a ^ outv)) >> 31) & 1);
-            SetNZ(outv);
+            u32 f = (outv & FLAG_N)
+                  | (outv == 0u ? FLAG_Z : 0u)
+                  | (((u32)(res >> 32)) << 29)
+                  | (((~(a ^ b) & (a ^ outv)) >> 3) & FLAG_V);
+            cpsr = (cpsr & ~(FLAG_N | FLAG_Z | FLAG_C | FLAG_V)) | f;
         }
         return outv;
     }
     inline u32 SubWithCarry(u32 a, u32 b, u32 cin, bool setFlags) {
-        u64 res = (u64)a - b - (cin ? 0 : 1);
+        u64 res = (u64)a - b - (cin ? 0u : 1u);
         u32 outv = (u32)res;
         if (setFlags) {
-            SetFlag(FLAG_C, !(res >> 63));            // 无借位 = 借位取反
-            SetFlag(FLAG_V, (((a ^ b) & (a ^ outv)) >> 31) & 1);
-            SetNZ(outv);
+            u32 f = (outv & FLAG_N)
+                  | (outv == 0u ? FLAG_Z : 0u)
+                  | ((!(res >> 63)) ? FLAG_C : 0u)
+                  | ((((a ^ b) & (a ^ outv)) >> 3) & FLAG_V);
+            cpsr = (cpsr & ~(FLAG_N | FLAG_Z | FLAG_C | FLAG_V)) | f;
         }
         return outv;
     }
 
-    void ExecARM(u32 op);
+    inline void ExecARM(u32 op);
+    [[gnu::noinline]] void ExecARMSlow(u32 op, u32 pc);
+    [[gnu::noinline]] void ExecARMExceptionReturn(u32 res);
     void ExecThumb(u16 op);
 };
 

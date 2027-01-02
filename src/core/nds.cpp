@@ -1508,12 +1508,28 @@ void NDS::SpuMix(u32 cycles)
     //   SPU 通道取样时钟 = 16756991 Hz（ARM7 记账的一半）⇒ 每样本 = 2*period 个 ARM7 周期。
     static const u32 kArm7PerOut = 33513982u / 32768u;      // ≈1023
     spuMixAcc += cycles;
+    if (__builtin_expect(spuMixAcc < kArm7PerOut, 1)) return;
+    u32 activeMask = 0;
+    for (int ch = 0; ch < 16; ch++)
+        if (spuChan[ch].active) activeMask |= (1u << ch);
+    if (__builtin_expect(activeMask == 0, 0)) {
+        while (spuMixAcc >= kArm7PerOut) {
+            spuMixAcc -= kArm7PerOut;
+            spuOut[spuOutWr * 2]     = 0;
+            spuOut[spuOutWr * 2 + 1] = 0;
+            spuOutWr = (spuOutWr + 1) % kSpuOutCap;
+            if (spuOutWr == spuOutRd) spuOutRd = (spuOutRd + 1) % kSpuOutCap;
+            spuSamples++;
+        }
+        return;
+    }
     while (spuMixAcc >= kArm7PerOut) {
         spuMixAcc -= kArm7PerOut;
         int accL = 0, accR = 0, nact = 0;
-        for (int ch = 0; ch < 16; ch++) {
+        for (u32 m = activeMask; m; m &= m - 1u) {
+            int ch = __builtin_ctz(m);
             SpuChan& c = spuChan[ch];
-            if (!c.active) continue;
+            if (!c.active) { activeMask &= ~(1u << ch); continue; }
             u8* b = spuChBlk[ch];
             u32 cnt = LoadN(b, 0, 4);
             u32 tmrv = LoadN(b, 8, 2) & 0xFFFFu;
@@ -2036,12 +2052,13 @@ const uint16_t* NdsGetScreenHD(int which, int& w, int& h)
     out.resize((size_t)hw * (size_t)hh);
     const bool engA = (which == 0) ? NdsIsEngineAOnTop() : !NdsIsEngineAOnTop();
     bool has3dHi = false;
-    if (engA && scale3d == scale2d) {
+    if (engA && scale3d >= 2) {
         int hwW = 0, hwH = 0, hwSc = 1;
-        if (nds3d::HasHiResFrame(hwW, hwH, hwSc) && hwW == hw && hwH == hh && hwSc == scale2d) {
+        if (nds3d::HasHiResFrame(hwW, hwH, hwSc) && hwSc == scale3d &&
+            hwW == 256 * hwSc && hwH == 192 * hwSc) {
             nds3d::BuildHiResComposite(base, out.data(), scale2d);
             has3dHi = true;
-        } else {
+        } else if (scale2d <= 3) {
             int bufW = 0, bufH = 0;
             const uint16_t* hi3d = NdsGetHiRes3DBuf(bufW, bufH);
             if (hi3d && bufW == hw && bufH == hh) {

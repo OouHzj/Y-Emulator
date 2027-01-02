@@ -1119,11 +1119,7 @@ struct PsxCore : IEmulatorCore {
     // R1024 / R1866: 提升单帧预算至 120,000 条指令以流畅驱动光盘与真实 PS-X EXE 游戏循环
     int frameBudget = 120000;
     void RunFrame() override {
-        for (int i = 0; i < frameBudget; i++) {
-            g_psx.Step();
-            if (g_psx.halted) { g_psx.halted = false; break; }   // 未实现指令不拖死整帧
-        }
-        g_psx.VBlank();
+        g_psx.RunFrameSteps(frameBudget);
     }
         // R1260: 通用内存访问
     bool MemAccessible() const override { return true; }
@@ -1136,7 +1132,9 @@ struct PsxCore : IEmulatorCore {
 int ScreenWidth() const override { return 320; }
     int ScreenHeight() const override { return 240; }
     const u16* GetScreen(int which) const override {
-        return (which == 0) ? g_gpu.fb : nullptr;   // R1255: 越界返回 nullptr
+        if (which != 0) return nullptr;
+        if (PsxGetGpuScale() == 2) PsxSyncHiResTo1x();
+        return g_gpu.fb;
     }   // R1012: 真正渲染的输出
     int ScreenCount() const override { return 1; }
     int SampleRate() const override { return 44100; }

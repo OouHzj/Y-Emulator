@@ -5,11 +5,31 @@
 //   不是「字段位置与硬件一致」。
 // ============================================================================
 #include "psx_gpu.h"
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
 
 Gpu g_gpu;
 
 namespace {
+// 文件静态 32K BGR555 -> RGB565 查表与真 2x (640x480) 内部分辨率帧缓冲（零新增 struct Gpu 字段）
+static u16 s_psx555Lut[32768];
+static const bool s_psx555LutReady = []() {
+    for (u32 c = 0; c < 32768u; ++c) {
+        const u32 r5 = (c >> 0) & 0x1Fu;
+        const u32 g5 = (c >> 5) & 0x1Fu;
+        const u32 b5 = (c >> 10) & 0x1Fu;
+        const u32 g6 = (g5 << 1) | (g5 >> 4);
+        s_psx555Lut[c] = (u16)((r5 << 11) | (g6 << 5) | b5);
+    }
+    return true;
+}();
+
+static int s_psxScale = 1;
+static u16 s_psxHiFb[640 * 480];
+static bool s_psxHiDirty = false;
+static std::vector<u16> s_vramCopyTmp;
+
 // R1871: 零新增 struct Gpu 序列化字段 —— CPU<->VRAM 块传输状态机置于文件级静态区，ResetExtra() 清零
 struct PsxGpuTxState {
     int mode = 0;         // 0=空闲, 1=CPU->VRAM (0xA0), 2=VRAM->CPU (0xC0)
@@ -33,12 +53,59 @@ static PsxPolyLineState s_polyLine;
 
 static inline u16 PsxBgr555To565(u16 c15)
 {
-    const u32 r5 = (c15 >> 0) & 0x1Fu;
-    const u32 g5 = (c15 >> 5) & 0x1Fu;
-    const u32 b5 = (c15 >> 10) & 0x1Fu;
-    const u32 g6 = (g5 << 1) | (g5 >> 4);
-    return (u16)((r5 << 11) | (g6 << 5) | b5);
+    (void)s_psx555LutReady;
+    return s_psx555Lut[c15 & 0x7FFFu];
 }
+
+// 预解包 CLUT 与纹理页参数的快速采样器（每多边形/精灵构造一次，免除每像素调色板与窗口分支）
+struct PsxTexSampler {
+    const u16* vram;
+    int baseX, baseY;
+    int depth;
+    bool hasTw;
+    int mu, mv, ou, ov;
+    u16 clut[256];
+
+    void Init(const Gpu& g, int d) {
+        vram = g.vram;
+        baseX = (int)g.texPageX;
+        baseY = (int)g.texPageY;
+        depth = d;
+        hasTw = (g.twMaskX | g.twMaskY | g.twOffX | g.twOffY) != 0u;
+        mu = (int)(g.twMaskX << 3);
+        mv = (int)(g.twMaskY << 3);
+        ou = (int)((g.twOffX & g.twMaskX) << 3);
+        ov = (int)((g.twOffY & g.twMaskY) << 3);
+        if (d == 0) {
+            const int cy = (int)g.clutY & 511;
+            const int cx = (int)g.clutX;
+            const u16* crow = vram + cy * 1024;
+            for (int i = 0; i < 16; ++i) clut[i] = crow[(cx + i) & 1023] & 0x7FFFu;
+        } else if (d == 1) {
+            const int cy = (int)g.clutY & 511;
+            const int cx = (int)g.clutX;
+            const u16* crow = vram + cy * 1024;
+            for (int i = 0; i < 256; ++i) clut[i] = crow[(cx + i) & 1023] & 0x7FFFu;
+        }
+    }
+
+    inline u16 Sample(int u, int v) const {
+        if (__builtin_expect(hasTw, 0)) {
+            u = (u & ~mu) | ou;
+            v = (v & ~mv) | ov;
+        }
+        const int yRow = ((baseY + v) & 511) * 1024;
+        if (depth == 0) {
+            const u16 word = vram[yRow + ((baseX + (u >> 2)) & 1023)];
+            return clut[(word >> ((u & 3) * 4)) & 0x0Fu];
+        }
+        if (depth == 1) {
+            const u16 word = vram[yRow + ((baseX + (u >> 1)) & 1023)];
+            return clut[(word >> ((u & 1) * 8)) & 0xFFu];
+        }
+        return vram[yRow + ((baseX + u) & 1023)] & 0x7FFFu;
+    }
+};
 
 static inline u16 Modulate565(u16 tex565, u32 bgr24)
 {
@@ -54,18 +121,29 @@ static inline u16 Modulate565(u16 tex565, u32 bgr24)
     return (u16)((r << 11) | (g << 5) | b);
 }
 
-static inline void ClipBounds(const Gpu& g, int& minX, int& minY, int& maxX, int& maxY)
+static inline void ClipBoundsScaled(const Gpu& g, int sc, int& minX, int& minY, int& maxX, int& maxY)
 {
+    const int limX = 320 * sc - 1;
+    const int limY = 240 * sc - 1;
     if (minX < 0) minX = 0;
     if (minY < 0) minY = 0;
-    if (maxX > 319) maxX = 319;
-    if (maxY > 239) maxY = 239;
+    if (maxX > limX) maxX = limX;
+    if (maxY > limY) maxY = limY;
     if (g.areaX2 > g.areaX1 && g.areaY2 > g.areaY1) {
-        if (minX < (int)g.areaX1) minX = (int)g.areaX1;
-        if (minY < (int)g.areaY1) minY = (int)g.areaY1;
-        if (maxX > (int)g.areaX2) maxX = (int)g.areaX2;
-        if (maxY > (int)g.areaY2) maxY = (int)g.areaY2;
+        const int ax1 = (int)g.areaX1 * sc;
+        const int ay1 = (int)g.areaY1 * sc;
+        const int ax2 = ((int)g.areaX2 + 1) * sc - 1;
+        const int ay2 = ((int)g.areaY2 + 1) * sc - 1;
+        if (minX < ax1) minX = ax1;
+        if (minY < ay1) minY = ay1;
+        if (maxX > ax2) maxX = ax2;
+        if (maxY > ay2) maxY = ay2;
     }
+}
+
+static inline void ClipBounds(const Gpu& g, int& minX, int& minY, int& maxX, int& maxY)
+{
+    ClipBoundsScaled(g, 1, minX, minY, maxX, maxY);
 }
 
 static inline bool InClipRect(const Gpu& g, int x, int y)
@@ -77,65 +155,110 @@ static inline bool InClipRect(const Gpu& g, int x, int y)
     return true;
 }
 
+static inline void WriteHiBlock2x2(int x1x, int y1x, u16 col, bool semiEnable, int semiMode, bool maskCheck, bool maskSet)
+{
+    const int bx = x1x * 2, by = y1x * 2;
+    for (int dy = 0; dy < 2; ++dy) {
+        u16* row = s_psxHiFb + (by + dy) * 640 + bx;
+        for (int dx = 0; dx < 2; ++dx) {
+            u16& dst = row[dx];
+            if (!maskCheck || (dst & 0x8000u)) {
+                dst = semiEnable ? Gpu::Blend565(dst, col, semiMode) : col;
+                if (maskSet) dst |= 0x8000u;
+            }
+        }
+    }
+    s_psxHiDirty = true;
+}
+
 static void FillTexTriPsx(Gpu& g,
                           int x0, int y0, int u0, int v0,
                           int x1, int y1, int u1, int v1,
                           int x2, int y2, int u2, int v2,
                           int depth, bool rawTex, u32 modBgr24, bool semiEnable, int semiMode)
 {
+    const int sc = (s_psxScale == 2) ? 2 : 1;
+    const int sx0 = x0 * sc, sy0 = y0 * sc;
+    const int sx1 = x1 * sc, sy1 = y1 * sc;
+    const int sx2 = x2 * sc, sy2 = y2 * sc;
     auto edge = [](int ax, int ay, int bx, int by, int px, int py) -> long long {
         return (long long)(bx - ax) * (py - ay) - (long long)(by - ay) * (px - ax);
     };
-    const long long area = edge(x0, y0, x1, y1, x2, y2);
+    const long long area = edge(sx0, sy0, sx1, sy1, sx2, sy2);
     if (area == 0) return;
 
-    int minX = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
-    int maxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
-    int minY = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
-    int maxY = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
-    ClipBounds(g, minX, minY, maxX, maxY);
+    int minX = sx0 < sx1 ? (sx0 < sx2 ? sx0 : sx2) : (sx1 < sx2 ? sx1 : sx2);
+    int maxX = sx0 > sx1 ? (sx0 > sx2 ? sx0 : sx2) : (sx1 > sx2 ? sx1 : sx2);
+    int minY = sy0 < sy1 ? (sy0 < sy2 ? sy0 : sy2) : (sy1 < sy2 ? sy1 : sy2);
+    int maxY = sy0 > sy1 ? (sy0 > sy2 ? sy0 : sy2) : (sy1 > sy2 ? sy1 : sy2);
+    ClipBoundsScaled(g, sc, minX, minY, maxX, maxY);
     if (minX > maxX || minY > maxY) return;
 
     const int sign = (area > 0) ? 1 : -1;
     const long long absArea = area * sign;
+    const double invArea = 1.0 / (double)absArea;
     auto topLeftBias = [&](int ax, int ay, int bx, int by) -> long long {
         const long long ex = (long long)(bx - ax) * sign;
         const long long ey = (long long)(by - ay) * sign;
         return (ey < 0 || (ey == 0 && ex > 0)) ? 0 : -1;
     };
-    const long long tb0 = topLeftBias(x1, y1, x2, y2);
-    const long long tb1 = topLeftBias(x2, y2, x0, y0);
-    const long long tb2 = topLeftBias(x0, y0, x1, y1);
-    const long long dx0 = (long long)(y1 - y2) * sign, dy0 = (long long)(x2 - x1) * sign;
-    const long long dx1 = (long long)(y2 - y0) * sign, dy1 = (long long)(x0 - x2) * sign;
-    const long long dx2 = (long long)(y0 - y1) * sign, dy2 = (long long)(x1 - x0) * sign;
-    long long w0Row = edge(x1, y1, x2, y2, minX, minY) * sign;
-    long long w1Row = edge(x2, y2, x0, y0, minX, minY) * sign;
-    long long w2Row = edge(x0, y0, x1, y1, minX, minY) * sign;
+    const long long tb0 = topLeftBias(sx1, sy1, sx2, sy2);
+    const long long tb1 = topLeftBias(sx2, sy2, sx0, sy0);
+    const long long tb2 = topLeftBias(sx0, sy0, sx1, sy1);
+    const long long dx0 = (long long)(sy1 - sy2) * sign, dy0 = (long long)(sx2 - sx1) * sign;
+    const long long dx1 = (long long)(sy2 - sy0) * sign, dy1 = (long long)(sx0 - sx2) * sign;
+    const long long dx2 = (long long)(sy0 - sy1) * sign, dy2 = (long long)(sx1 - sx0) * sign;
+    long long w0Row = edge(sx1, sy1, sx2, sy2, minX, minY) * sign;
+    long long w1Row = edge(sx2, sy2, sx0, sy0, minX, minY) * sign;
+    long long w2Row = edge(sx0, sy0, sx1, sy1, minX, minY) * sign;
+
+    // 16.16 定点仿射 UV 步进器（彻底消除每像素 2 次 64 位整数除法）
+    const double kFp = 65536.0;
+    const s64 duDx = (s64)((double)(dx0 * u0 + dx1 * u1 + dx2 * u2) * invArea * kFp);
+    const s64 duDy = (s64)((double)(dy0 * u0 + dy1 * u1 + dy2 * u2) * invArea * kFp);
+    const s64 dvDx = (s64)((double)(dx0 * v0 + dx1 * v1 + dx2 * v2) * invArea * kFp);
+    const s64 dvDy = (s64)((double)(dy0 * v0 + dy1 * v1 + dy2 * v2) * invArea * kFp);
+    s64 uRow = (s64)(((double)(w0Row * u0 + w1Row * u1 + w2Row * u2) * invArea + 0.5) * kFp);
+    s64 vRow = (s64)(((double)(w0Row * v0 + w1Row * v1 + w2Row * v2) * invArea + 0.5) * kFp);
+
+    PsxTexSampler samp;
+    samp.Init(g, depth);
+    const int fbW = 320 * sc;
+    u16* const dstBase = (sc == 2) ? s_psxHiFb : g.fb;
+    const bool mChk = (g.maskCheck != 0u);
+    const bool mSet = (g.maskSet != 0u);
+    u32 hiDrawn = 0;
 
     for (int y = minY; y <= maxY; ++y) {
         long long w0 = w0Row, w1 = w1Row, w2 = w2Row;
-        u16* const row = g.fb + y * 320;
+        s64 uf = uRow, vf = vRow;
+        u16* const row = dstBase + y * fbW;
+        bool entered = false;
         for (int x = minX; x <= maxX; ++x) {
             if (((w0 + tb0) | (w1 + tb1) | (w2 + tb2)) >= 0) {
-                const int u = (int)((w0 * u0 + w1 * u1 + w2 * u2 + (absArea >> 1)) / absArea);
-                const int v = (int)((w0 * v0 + w1 * v1 + w2 * v2 + (absArea >> 1)) / absArea);
-                const u16 raw15 = g.SampleTex(u, v, depth);
+                entered = true;
+                const u16 raw15 = samp.Sample((int)(uf >> 16), (int)(vf >> 16));
                 if (raw15 != 0u) {
                     u16& px = row[x];
-                    if (!g.maskCheck || (px & 0x8000u)) {
-                        u16 col = PsxBgr555To565(raw15);
+                    if (!mChk || (px & 0x8000u)) {
+                        u16 col = s_psx555Lut[raw15];
                         if (!rawTex) col = Modulate565(col, modBgr24);
                         px = semiEnable ? Gpu::Blend565(px, col, semiMode) : col;
-                        if (g.maskSet) px |= 0x8000u;
-                        g.drawnPixels++;
+                        if (mSet) px |= 0x8000u;
+                        hiDrawn++;
                     }
                 }
+            } else if (entered) {
+                break;
             }
             w0 += dx0; w1 += dx1; w2 += dx2;
+            uf += duDx; vf += dvDx;
         }
         w0Row += dy0; w1Row += dy1; w2Row += dy2;
+        uRow += duDy; vRow += dvDy;
     }
+    if (sc == 2) { s_psxHiDirty = true; g.drawnPixels += (hiDrawn + 3u) >> 2; }
+    else g.drawnPixels += hiDrawn;
 }
 
 static void FillGouraudTriPsx(Gpu& g,
@@ -144,17 +267,21 @@ static void FillGouraudTriPsx(Gpu& g,
                               int x2, int y2, u32 c2,
                               bool semiEnable, int semiMode)
 {
+    const int sc = (s_psxScale == 2) ? 2 : 1;
+    const int sx0 = x0 * sc, sy0 = y0 * sc;
+    const int sx1 = x1 * sc, sy1 = y1 * sc;
+    const int sx2 = x2 * sc, sy2 = y2 * sc;
     auto edge = [](int ax, int ay, int bx, int by, int px, int py) -> long long {
         return (long long)(bx - ax) * (py - ay) - (long long)(by - ay) * (px - ax);
     };
-    const long long area = edge(x0, y0, x1, y1, x2, y2);
+    const long long area = edge(sx0, sy0, sx1, sy1, sx2, sy2);
     if (area == 0) return;
 
-    int minX = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
-    int maxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
-    int minY = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
-    int maxY = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
-    ClipBounds(g, minX, minY, maxX, maxY);
+    int minX = sx0 < sx1 ? (sx0 < sx2 ? sx0 : sx2) : (sx1 < sx2 ? sx1 : sx2);
+    int maxX = sx0 > sx1 ? (sx0 > sx2 ? sx0 : sx2) : (sx1 > sx2 ? sx1 : sx2);
+    int minY = sy0 < sy1 ? (sy0 < sy2 ? sy0 : sy2) : (sy1 < sy2 ? sy1 : sy2);
+    int maxY = sy0 > sy1 ? (sy0 > sy2 ? sy0 : sy2) : (sy1 > sy2 ? sy1 : sy2);
+    ClipBoundsScaled(g, sc, minX, minY, maxX, maxY);
     if (minX > maxX || minY > maxY) return;
 
     const long long r0 = (c0 >> 0) & 0xFF, g0 = (c0 >> 8) & 0xFF, b0 = (c0 >> 16) & 0xFF;
@@ -162,41 +289,68 @@ static void FillGouraudTriPsx(Gpu& g,
     const long long r2 = (c2 >> 0) & 0xFF, g2 = (c2 >> 8) & 0xFF, b2 = (c2 >> 16) & 0xFF;
     const int sign = (area > 0) ? 1 : -1;
     const long long absArea = area * sign;
+    const double invArea = 1.0 / (double)absArea;
     auto topLeftBias = [&](int ax, int ay, int bx, int by) -> long long {
         const long long ex = (long long)(bx - ax) * sign;
         const long long ey = (long long)(by - ay) * sign;
         return (ey < 0 || (ey == 0 && ex > 0)) ? 0 : -1;
     };
-    const long long tb0 = topLeftBias(x1, y1, x2, y2);
-    const long long tb1 = topLeftBias(x2, y2, x0, y0);
-    const long long tb2 = topLeftBias(x0, y0, x1, y1);
-    const long long dx0 = (long long)(y1 - y2) * sign, dy0 = (long long)(x2 - x1) * sign;
-    const long long dx1 = (long long)(y2 - y0) * sign, dy1 = (long long)(x0 - x2) * sign;
-    const long long dx2 = (long long)(y0 - y1) * sign, dy2 = (long long)(x1 - x0) * sign;
-    long long w0Row = edge(x1, y1, x2, y2, minX, minY) * sign;
-    long long w1Row = edge(x2, y2, x0, y0, minX, minY) * sign;
-    long long w2Row = edge(x0, y0, x1, y1, minX, minY) * sign;
+    const long long tb0 = topLeftBias(sx1, sy1, sx2, sy2);
+    const long long tb1 = topLeftBias(sx2, sy2, sx0, sy0);
+    const long long tb2 = topLeftBias(sx0, sy0, sx1, sy1);
+    const long long dx0 = (long long)(sy1 - sy2) * sign, dy0 = (long long)(sx2 - sx1) * sign;
+    const long long dx1 = (long long)(sy2 - sy0) * sign, dy1 = (long long)(sx0 - sx2) * sign;
+    const long long dx2 = (long long)(sy0 - sy1) * sign, dy2 = (long long)(sx1 - sx0) * sign;
+    long long w0Row = edge(sx1, sy1, sx2, sy2, minX, minY) * sign;
+    long long w1Row = edge(sx2, sy2, sx0, sy0, minX, minY) * sign;
+    long long w2Row = edge(sx0, sy0, sx1, sy1, minX, minY) * sign;
+
+    const double kFp = 65536.0;
+    const s64 drDx = (s64)((double)(r0 * dx0 + r1 * dx1 + r2 * dx2) * invArea * kFp);
+    const s64 drDy = (s64)((double)(r0 * dy0 + r1 * dy1 + r2 * dy2) * invArea * kFp);
+    const s64 dgDx = (s64)((double)(g0 * dx0 + g1 * dx1 + g2 * dx2) * invArea * kFp);
+    const s64 dgDy = (s64)((double)(g0 * dy0 + g1 * dy1 + g2 * dy2) * invArea * kFp);
+    const s64 dbDx = (s64)((double)(b0 * dx0 + b1 * dx1 + b2 * dx2) * invArea * kFp);
+    const s64 dbDy = (s64)((double)(b0 * dy0 + b1 * dy1 + b2 * dy2) * invArea * kFp);
+    s64 rRow = (s64)((double)(r0 * w0Row + r1 * w1Row + r2 * w2Row) * invArea * kFp);
+    s64 gRow = (s64)((double)(g0 * w0Row + g1 * w1Row + g2 * w2Row) * invArea * kFp);
+    s64 bRow = (s64)((double)(b0 * w0Row + b1 * w1Row + b2 * w2Row) * invArea * kFp);
+
+    const int fbW = 320 * sc;
+    u16* const dstBase = (sc == 2) ? s_psxHiFb : g.fb;
+    const bool mChk = (g.maskCheck != 0u);
+    const bool mSet = (g.maskSet != 0u);
+    u32 hiDrawn = 0;
 
     for (int y = minY; y <= maxY; ++y) {
         long long w0 = w0Row, w1 = w1Row, w2 = w2Row;
-        u16* const row = g.fb + y * 320;
+        s64 rf = rRow, gf = gRow, bf = bRow;
+        u16* const row = dstBase + y * fbW;
+        bool entered = false;
         for (int x = minX; x <= maxX; ++x) {
             if (((w0 + tb0) | (w1 + tb1) | (w2 + tb2)) >= 0) {
+                entered = true;
                 u16& px = row[x];
-                if (!g.maskCheck || (px & 0x8000u)) {
-                    const u32 rv = (u32)((r0 * w0 + r1 * w1 + r2 * w2) / absArea);
-                    const u32 gv = (u32)((g0 * w0 + g1 * w1 + g2 * w2) / absArea);
-                    const u32 bv = (u32)((b0 * w0 + b1 * w1 + b2 * w2) / absArea);
+                if (!mChk || (px & 0x8000u)) {
+                    int rv = (int)(rf >> 16); if (rv < 0) rv = 0; else if (rv > 255) rv = 255;
+                    int gv = (int)(gf >> 16); if (gv < 0) gv = 0; else if (gv > 255) gv = 255;
+                    int bv = (int)(bf >> 16); if (bv < 0) bv = 0; else if (bv > 255) bv = 255;
                     const u16 col = (u16)(((rv >> 3) << 11) | ((gv >> 2) << 5) | (bv >> 3));
                     px = semiEnable ? Gpu::Blend565(px, col, semiMode) : col;
-                    if (g.maskSet) px |= 0x8000u;
-                    g.drawnPixels++;
+                    if (mSet) px |= 0x8000u;
+                    hiDrawn++;
                 }
+            } else if (entered) {
+                break;
             }
             w0 += dx0; w1 += dx1; w2 += dx2;
+            rf += drDx; gf += dgDx; bf += dbDx;
         }
         w0Row += dy0; w1Row += dy1; w2Row += dy2;
+        rRow += drDy; gRow += dgDy; bRow += dbDy;
     }
+    if (sc == 2) { s_psxHiDirty = true; g.drawnPixels += (hiDrawn + 3u) >> 2; }
+    else g.drawnPixels += hiDrawn;
 }
 
 static void FillGouraudTexTriPsx(Gpu& g,
@@ -205,17 +359,21 @@ static void FillGouraudTexTriPsx(Gpu& g,
                                  int x2, int y2, int u2, int v2, u32 c2,
                                  int depth, bool rawTex, bool semiEnable, int semiMode)
 {
+    const int sc = (s_psxScale == 2) ? 2 : 1;
+    const int sx0 = x0 * sc, sy0 = y0 * sc;
+    const int sx1 = x1 * sc, sy1 = y1 * sc;
+    const int sx2 = x2 * sc, sy2 = y2 * sc;
     auto edge = [](int ax, int ay, int bx, int by, int px, int py) -> long long {
         return (long long)(bx - ax) * (py - ay) - (long long)(by - ay) * (px - ax);
     };
-    const long long area = edge(x0, y0, x1, y1, x2, y2);
+    const long long area = edge(sx0, sy0, sx1, sy1, sx2, sy2);
     if (area == 0) return;
 
-    int minX = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
-    int maxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
-    int minY = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
-    int maxY = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
-    ClipBounds(g, minX, minY, maxX, maxY);
+    int minX = sx0 < sx1 ? (sx0 < sx2 ? sx0 : sx2) : (sx1 < sx2 ? sx1 : sx2);
+    int maxX = sx0 > sx1 ? (sx0 > sx2 ? sx0 : sx2) : (sx1 > sx2 ? sx1 : sx2);
+    int minY = sy0 < sy1 ? (sy0 < sy2 ? sy0 : sy2) : (sy1 < sy2 ? sy1 : sy2);
+    int maxY = sy0 > sy1 ? (sy0 > sy2 ? sy0 : sy2) : (sy1 > sy2 ? sy1 : sy2);
+    ClipBoundsScaled(g, sc, minX, minY, maxX, maxY);
     if (minX > maxX || minY > maxY) return;
 
     const long long r0 = (c0 >> 0) & 0xFF, g0 = (c0 >> 8) & 0xFF, b0 = (c0 >> 16) & 0xFF;
@@ -223,49 +381,85 @@ static void FillGouraudTexTriPsx(Gpu& g,
     const long long r2 = (c2 >> 0) & 0xFF, g2 = (c2 >> 8) & 0xFF, b2 = (c2 >> 16) & 0xFF;
     const int sign = (area > 0) ? 1 : -1;
     const long long absArea = area * sign;
+    const double invArea = 1.0 / (double)absArea;
     auto topLeftBias = [&](int ax, int ay, int bx, int by) -> long long {
         const long long ex = (long long)(bx - ax) * sign;
         const long long ey = (long long)(by - ay) * sign;
         return (ey < 0 || (ey == 0 && ex > 0)) ? 0 : -1;
     };
-    const long long tb0 = topLeftBias(x1, y1, x2, y2);
-    const long long tb1 = topLeftBias(x2, y2, x0, y0);
-    const long long tb2 = topLeftBias(x0, y0, x1, y1);
-    const long long dx0 = (long long)(y1 - y2) * sign, dy0 = (long long)(x2 - x1) * sign;
-    const long long dx1 = (long long)(y2 - y0) * sign, dy1 = (long long)(x0 - x2) * sign;
-    const long long dx2 = (long long)(y0 - y1) * sign, dy2 = (long long)(x1 - x0) * sign;
-    long long w0Row = edge(x1, y1, x2, y2, minX, minY) * sign;
-    long long w1Row = edge(x2, y2, x0, y0, minX, minY) * sign;
-    long long w2Row = edge(x0, y0, x1, y1, minX, minY) * sign;
+    const long long tb0 = topLeftBias(sx1, sy1, sx2, sy2);
+    const long long tb1 = topLeftBias(sx2, sy2, sx0, sy0);
+    const long long tb2 = topLeftBias(sx0, sy0, sx1, sy1);
+    const long long dx0 = (long long)(sy1 - sy2) * sign, dy0 = (long long)(sx2 - sx1) * sign;
+    const long long dx1 = (long long)(sy2 - sy0) * sign, dy1 = (long long)(sx0 - sx2) * sign;
+    const long long dx2 = (long long)(sy0 - sy1) * sign, dy2 = (long long)(sx1 - sx0) * sign;
+    long long w0Row = edge(sx1, sy1, sx2, sy2, minX, minY) * sign;
+    long long w1Row = edge(sx2, sy2, sx0, sy0, minX, minY) * sign;
+    long long w2Row = edge(sx0, sy0, sx1, sy1, minX, minY) * sign;
+
+    const double kFp = 65536.0;
+    const s64 duDx = (s64)((double)(dx0 * u0 + dx1 * u1 + dx2 * u2) * invArea * kFp);
+    const s64 duDy = (s64)((double)(dy0 * u0 + dy1 * u1 + dy2 * u2) * invArea * kFp);
+    const s64 dvDx = (s64)((double)(dx0 * v0 + dx1 * v1 + dx2 * v2) * invArea * kFp);
+    const s64 dvDy = (s64)((double)(dy0 * v0 + dy1 * v1 + dy2 * v2) * invArea * kFp);
+    s64 uRow = (s64)(((double)(w0Row * u0 + w1Row * u1 + w2Row * u2) * invArea + 0.5) * kFp);
+    s64 vRow = (s64)(((double)(w0Row * v0 + w1Row * v1 + w2Row * v2) * invArea + 0.5) * kFp);
+
+    const s64 drDx = rawTex ? 0 : (s64)((double)(r0 * dx0 + r1 * dx1 + r2 * dx2) * invArea * kFp);
+    const s64 drDy = rawTex ? 0 : (s64)((double)(r0 * dy0 + r1 * dy1 + r2 * dy2) * invArea * kFp);
+    const s64 dgDx = rawTex ? 0 : (s64)((double)(g0 * dx0 + g1 * dx1 + g2 * dx2) * invArea * kFp);
+    const s64 dgDy = rawTex ? 0 : (s64)((double)(g0 * dy0 + g1 * dy1 + g2 * dy2) * invArea * kFp);
+    const s64 dbDx = rawTex ? 0 : (s64)((double)(b0 * dx0 + b1 * dx1 + b2 * dx2) * invArea * kFp);
+    const s64 dbDy = rawTex ? 0 : (s64)((double)(b0 * dy0 + b1 * dy1 + b2 * dy2) * invArea * kFp);
+    s64 rRow = rawTex ? 0 : (s64)((double)(r0 * w0Row + r1 * w1Row + r2 * w2Row) * invArea * kFp);
+    s64 gRow = rawTex ? 0 : (s64)((double)(g0 * w0Row + g1 * w1Row + g2 * w2Row) * invArea * kFp);
+    s64 bRow = rawTex ? 0 : (s64)((double)(b0 * w0Row + b1 * w1Row + b2 * w2Row) * invArea * kFp);
+
+    PsxTexSampler samp;
+    samp.Init(g, depth);
+    const int fbW = 320 * sc;
+    u16* const dstBase = (sc == 2) ? s_psxHiFb : g.fb;
+    const bool mChk = (g.maskCheck != 0u);
+    const bool mSet = (g.maskSet != 0u);
+    u32 hiDrawn = 0;
 
     for (int y = minY; y <= maxY; ++y) {
         long long w0 = w0Row, w1 = w1Row, w2 = w2Row;
-        u16* const row = g.fb + y * 320;
+        s64 uf = uRow, vf = vRow, rf = rRow, gf = gRow, bf = bRow;
+        u16* const row = dstBase + y * fbW;
+        bool entered = false;
         for (int x = minX; x <= maxX; ++x) {
             if (((w0 + tb0) | (w1 + tb1) | (w2 + tb2)) >= 0) {
-                const int u = (int)((w0 * u0 + w1 * u1 + w2 * u2 + (absArea >> 1)) / absArea);
-                const int v = (int)((w0 * v0 + w1 * v1 + w2 * v2 + (absArea >> 1)) / absArea);
-                const u16 raw15 = g.SampleTex(u, v, depth);
+                entered = true;
+                const u16 raw15 = samp.Sample((int)(uf >> 16), (int)(vf >> 16));
                 if (raw15 != 0u) {
                     u16& px = row[x];
-                    if (!g.maskCheck || (px & 0x8000u)) {
-                        u16 col = PsxBgr555To565(raw15);
+                    if (!mChk || (px & 0x8000u)) {
+                        u16 col = s_psx555Lut[raw15];
                         if (!rawTex) {
-                            const u32 rv = (u32)((r0 * w0 + r1 * w1 + r2 * w2) / absArea);
-                            const u32 gv = (u32)((g0 * w0 + g1 * w1 + g2 * w2) / absArea);
-                            const u32 bv = (u32)((b0 * w0 + b1 * w1 + b2 * w2) / absArea);
-                            col = Modulate565(col, (rv & 0xFFu) | ((gv & 0xFFu) << 8) | ((bv & 0xFFu) << 16));
+                            int rv = (int)(rf >> 16); if (rv < 0) rv = 0; else if (rv > 255) rv = 255;
+                            int gv = (int)(gf >> 16); if (gv < 0) gv = 0; else if (gv > 255) gv = 255;
+                            int bv = (int)(bf >> 16); if (bv < 0) bv = 0; else if (bv > 255) bv = 255;
+                            col = Modulate565(col, (u32)rv | ((u32)gv << 8) | ((u32)bv << 16));
                         }
                         px = semiEnable ? Gpu::Blend565(px, col, semiMode) : col;
-                        if (g.maskSet) px |= 0x8000u;
-                        g.drawnPixels++;
+                        if (mSet) px |= 0x8000u;
+                        hiDrawn++;
                     }
                 }
+            } else if (entered) {
+                break;
             }
             w0 += dx0; w1 += dx1; w2 += dx2;
+            uf += duDx; vf += dvDx;
+            rf += drDx; gf += dgDx; bf += dbDx;
         }
         w0Row += dy0; w1Row += dy1; w2Row += dy2;
+        uRow += duDy; vRow += dvDy;
+        rRow += drDy; gRow += dgDy; bRow += dbDy;
     }
+    if (sc == 2) { s_psxHiDirty = true; g.drawnPixels += (hiDrawn + 3u) >> 2; }
+    else g.drawnPixels += hiDrawn;
 }
 
 static void FillSolidRectPsx(Gpu& g, int x, int y, int w, int h, u32 bgr24, bool semiEnable)
@@ -275,13 +469,24 @@ static void FillSolidRectPsx(Gpu& g, int x, int y, int w, int h, u32 bgr24, bool
     ClipBounds(g, minX, minY, maxX, maxY);
     if (minX > maxX || minY > maxY) return;
     const u16 col = Gpu::To565(bgr24);
+    const bool mChk = (g.maskCheck != 0u);
+    const bool mSet = (g.maskSet != 0u);
+    if (s_psxScale == 2) {
+        for (int py = minY; py <= maxY; ++py) {
+            for (int px = minX; px <= maxX; ++px) {
+                WriteHiBlock2x2(px, py, col, semiEnable, (int)g.semiTrans, mChk, mSet);
+                g.drawnPixels++;
+            }
+        }
+        return;
+    }
     for (int py = minY; py <= maxY; ++py) {
         u16* const row = g.fb + py * 320;
         for (int px = minX; px <= maxX; ++px) {
             u16& dst = row[px];
-            if (!g.maskCheck || (dst & 0x8000u)) {
+            if (!mChk || (dst & 0x8000u)) {
                 dst = semiEnable ? Gpu::Blend565(dst, col, (int)g.semiTrans) : col;
-                if (g.maskSet) dst |= 0x8000u;
+                if (mSet) dst |= 0x8000u;
                 g.drawnPixels++;
             }
         }
@@ -292,21 +497,35 @@ static void FillSpritePsx(Gpu& g, int sx, int sy, int w, int h, int u0, int v0,
                           u32 bgr24, bool rawTex, bool semiEnable)
 {
     if (w <= 0 || h <= 0) return;
-    const int depth = (int)g.texDepth;
-    for (int j = 0; j < h; ++j) {
+    int minX = sx, minY = sy, maxX = sx + w - 1, maxY = sy + h - 1;
+    ClipBounds(g, minX, minY, maxX, maxY);
+    if (minX > maxX || minY > maxY) return;
+    PsxTexSampler samp;
+    samp.Init(g, (int)g.texDepth);
+    const bool mChk = (g.maskCheck != 0u);
+    const bool mSet = (g.maskSet != 0u);
+    const int i0 = minX - sx, i1 = maxX - sx;
+    const int j0 = minY - sy, j1 = maxY - sy;
+    for (int j = j0; j <= j1; ++j) {
         const int py = sy + j;
-        for (int i = 0; i < w; ++i) {
-            const int px = sx + i;
-            if (!InClipRect(g, px, py)) continue;
-            const u16 raw15 = g.SampleTex(u0 + i, v0 + j, depth);
+        const int vv = v0 + j;
+        u16* const row = g.fb + py * 320;
+        for (int i = i0; i <= i1; ++i) {
+            const u16 raw15 = samp.Sample(u0 + i, vv);
             if (raw15 == 0u) continue;
-            u16& dst = g.fb[py * 320 + px];
-            if (!g.maskCheck || (dst & 0x8000u)) {
-                u16 col = PsxBgr555To565(raw15);
-                if (!rawTex) col = Modulate565(col, bgr24);
-                dst = semiEnable ? Gpu::Blend565(dst, col, (int)g.semiTrans) : col;
-                if (g.maskSet) dst |= 0x8000u;
+            u16 col = s_psx555Lut[raw15];
+            if (!rawTex) col = Modulate565(col, bgr24);
+            const int px = sx + i;
+            if (s_psxScale == 2) {
+                WriteHiBlock2x2(px, py, col, semiEnable, (int)g.semiTrans, mChk, mSet);
                 g.drawnPixels++;
+            } else {
+                u16& dst = row[px];
+                if (!mChk || (dst & 0x8000u)) {
+                    dst = semiEnable ? Gpu::Blend565(dst, col, (int)g.semiTrans) : col;
+                    if (mSet) dst |= 0x8000u;
+                    g.drawnPixels++;
+                }
             }
         }
     }
@@ -318,13 +537,20 @@ static void DrawLinePsx(Gpu& g, int x0, int y0, int x1, int y1, u32 bgr24, bool 
     int dx = std::abs(x1 - x0), sx = (x0 < x1) ? 1 : -1;
     int dy = -std::abs(y1 - y0), sy = (y0 < y1) ? 1 : -1;
     int err = dx + dy;
+    const bool mChk = (g.maskCheck != 0u);
+    const bool mSet = (g.maskSet != 0u);
     for (int guard = 0; guard < 2048; ++guard) {
         if (InClipRect(g, x0, y0)) {
-            u16& dst = g.fb[y0 * 320 + x0];
-            if (!g.maskCheck || (dst & 0x8000u)) {
-                dst = semiEnable ? Gpu::Blend565(dst, col, (int)g.semiTrans) : col;
-                if (g.maskSet) dst |= 0x8000u;
+            if (s_psxScale == 2) {
+                WriteHiBlock2x2(x0, y0, col, semiEnable, (int)g.semiTrans, mChk, mSet);
                 g.drawnPixels++;
+            } else {
+                u16& dst = g.fb[y0 * 320 + x0];
+                if (!mChk || (dst & 0x8000u)) {
+                    dst = semiEnable ? Gpu::Blend565(dst, col, (int)g.semiTrans) : col;
+                    if (mSet) dst |= 0x8000u;
+                    g.drawnPixels++;
+                }
             }
         }
         if (x0 == x1 && y0 == y1) break;
@@ -343,19 +569,26 @@ static void DrawGouraudLinePsx(Gpu& g, int x0, int y0, u32 c0, int x1, int y1, u
     int dx = dxAbs, sx = (x0 < x1) ? 1 : -1;
     int dy = -dyAbs, sy = (y0 < y1) ? 1 : -1;
     int err = dx + dy;
+    const bool mChk = (g.maskCheck != 0u);
+    const bool mSet = (g.maskSet != 0u);
     for (int step = 0; step <= 2048; ++step) {
         if (InClipRect(g, x0, y0)) {
-            u16& dst = g.fb[y0 * 320 + x0];
-            if (!g.maskCheck || (dst & 0x8000u)) {
-                const int denom = steps > 0 ? steps : 1;
-                const int t = step > denom ? denom : step;
-                const u32 rv = (u32)(r0 + (r1 - r0) * t / denom);
-                const u32 gv = (u32)(g0 + (g1 - g0) * t / denom);
-                const u32 bv = (u32)(b0 + (b1 - b0) * t / denom);
-                const u16 col = (u16)(((rv >> 3) << 11) | ((gv >> 2) << 5) | (bv >> 3));
-                dst = semiEnable ? Gpu::Blend565(dst, col, (int)g.semiTrans) : col;
-                if (g.maskSet) dst |= 0x8000u;
+            const int denom = steps > 0 ? steps : 1;
+            const int t = step > denom ? denom : step;
+            const u32 rv = (u32)(r0 + (r1 - r0) * t / denom);
+            const u32 gv = (u32)(g0 + (g1 - g0) * t / denom);
+            const u32 bv = (u32)(b0 + (b1 - b0) * t / denom);
+            const u16 col = (u16)(((rv >> 3) << 11) | ((gv >> 2) << 5) | (bv >> 3));
+            if (s_psxScale == 2) {
+                WriteHiBlock2x2(x0, y0, col, semiEnable, (int)g.semiTrans, mChk, mSet);
                 g.drawnPixels++;
+            } else {
+                u16& dst = g.fb[y0 * 320 + x0];
+                if (!mChk || (dst & 0x8000u)) {
+                    dst = semiEnable ? Gpu::Blend565(dst, col, (int)g.semiTrans) : col;
+                    if (mSet) dst |= 0x8000u;
+                    g.drawnPixels++;
+                }
             }
         }
         if (x0 == x1 && y0 == y1) break;
@@ -365,6 +598,66 @@ static void DrawGouraudLinePsx(Gpu& g, int x0, int y0, u32 c0, int x1, int y1, u
     }
 }
 }  // namespace
+
+void PsxSyncHiResTo1x()
+{
+    if (!s_psxHiDirty) return;
+    for (int y = 0; y < 240; ++y) {
+        const u16* r0 = s_psxHiFb + (y * 2) * 640;
+        const u16* r1 = r0 + 640;
+        u16* dst = g_gpu.fb + y * 320;
+        for (int x = 0; x < 320; ++x) {
+            const u16 a = r0[x * 2], b = r0[x * 2 + 1], c = r1[x * 2], d = r1[x * 2 + 1];
+            if (a == b && a == c && a == d) {
+                dst[x] = a;
+            } else {
+                const u32 r = (((a >> 11) & 31u) + ((b >> 11) & 31u) + ((c >> 11) & 31u) + ((d >> 11) & 31u) + 2u) >> 2;
+                const u32 g = (((a >> 5) & 63u)  + ((b >> 5) & 63u)  + ((c >> 5) & 63u)  + ((d >> 5) & 63u)  + 2u) >> 2;
+                const u32 bl = ((a & 31u) + (b & 31u) + (c & 31u) + (d & 31u) + 2u) >> 2;
+                dst[x] = (u16)((r << 11) | (g << 5) | bl);
+            }
+        }
+    }
+    s_psxHiDirty = false;
+}
+
+void PsxSync1xToHiRes()
+{
+    for (int y = 0; y < 240; ++y) {
+        const u16* src = g_gpu.fb + y * 320;
+        u16* d0 = s_psxHiFb + (y * 2) * 640;
+        u16* d1 = d0 + 640;
+        for (int x = 0; x < 320; ++x) {
+            const u16 c = src[x];
+            d0[x * 2] = d0[x * 2 + 1] = d1[x * 2] = d1[x * 2 + 1] = c;
+        }
+    }
+    s_psxHiDirty = false;
+}
+
+void PsxSetGpuScale(int scale)
+{
+    const int next = (scale >= 2) ? 2 : 1;
+    if (next == s_psxScale) return;
+    if (next == 2) {
+        PsxSync1xToHiRes();
+    } else {
+        PsxSyncHiResTo1x();
+    }
+    s_psxScale = next;
+}
+
+int PsxGetGpuScale() { return s_psxScale; }
+
+const u16* PsxGetHiResFb(int& w, int& h)
+{
+    if (s_psxScale == 2) {
+        w = 640; h = 480;
+        return s_psxHiFb;
+    }
+    w = 320; h = 240;
+    return g_gpu.fb;
+}
 
 void Gpu::ResetExtra()
 {
@@ -504,13 +797,17 @@ void Gpu::Gp0(u32 w)
         fillW = fifo[2] & 0x3FF; fillH = (fifo[2] >> 16) & 0x1FF;
         if (fillW > 0u && fillH > 0u) {
             const u16 c565 = To565(fillColor);
-            const int x0 = (int)fillX, y0 = (int)fillY;
-            const int x1 = (x0 + (int)fillW > 320) ? 320 : (x0 + (int)fillW);
-            const int y1 = (y0 + (int)fillH > 240) ? 240 : (y0 + (int)fillH);
+            const int sc = (s_psxScale == 2) ? 2 : 1;
+            const int fbW = 320 * sc;
+            u16* const dstBase = (sc == 2) ? s_psxHiFb : fb;
+            const int x0 = (int)fillX * sc, y0 = (int)fillY * sc;
+            const int x1 = std::min(320 * sc, x0 + (int)fillW * sc);
+            const int y1 = std::min(240 * sc, y0 + (int)fillH * sc);
             for (int y = (y0 < 0 ? 0 : y0); y < y1; ++y) {
-                u16* row = fb + y * 320;
+                u16* row = dstBase + y * fbW;
                 for (int x = (x0 < 0 ? 0 : x0); x < x1; ++x) row[x] = c565;
             }
+            if (sc == 2) s_psxHiDirty = true;
         }
         break;
     case 0xE1:                              // 绘制模式 / 纹理页
@@ -817,20 +1114,20 @@ void Gpu::Gp0(u32 w)
             polyCount++;
         }
         break;
-    // R1871: VRAM->VRAM 块拷贝（临时缓冲防重叠踩踏）
+    // R1871: VRAM->VRAM 块拷贝（复用静态临时缓冲防重叠踩踏与每命令堆分配）
     case 0x80:
         {
             const int sx = (int)(fifo[1] & 0x3FFu), sy = (int)((fifo[1] >> 16) & 0x1FFu);
             const int dx = (int)(fifo[2] & 0x3FFu), dy = (int)((fifo[2] >> 16) & 0x1FFu);
             int w = (int)(fifo[3] & 0x3FFu); if (w == 0) w = 1024;
             int h = (int)((fifo[3] >> 16) & 0x1FFu); if (h == 0) h = 512;
-            std::vector<u16> tmp((size_t)w * (size_t)h);
+            s_vramCopyTmp.resize((size_t)w * (size_t)h);
             for (int row = 0; row < h; ++row)
                 for (int col = 0; col < w; ++col)
-                    tmp[(size_t)row * (size_t)w + (size_t)col] = GetTexel(sx + col, sy + row);
+                    s_vramCopyTmp[(size_t)row * (size_t)w + (size_t)col] = GetTexel(sx + col, sy + row);
             for (int row = 0; row < h; ++row)
                 for (int col = 0; col < w; ++col)
-                    PutTexel((dx + col) & 1023, (dy + row) & 511, tmp[(size_t)row * (size_t)w + (size_t)col]);
+                    PutTexel((dx + col) & 1023, (dy + row) & 511, s_vramCopyTmp[(size_t)row * (size_t)w + (size_t)col]);
         }
         break;
     // R1871: CPU->VRAM (0xA0) 与 VRAM->CPU (0xC0) 块传输
@@ -861,6 +1158,10 @@ void Gpu::Clear(u32 rgb)
 {
     const u16 c = To565(rgb);
     for (int i = 0; i < 320 * 240; i++) fb[i] = c;
+    if (s_psxScale == 2) {
+        for (int i = 0; i < 640 * 480; i++) s_psxHiFb[i] = c;
+        s_psxHiDirty = false;
+    }
     drawnPixels = 0;
 }
 
@@ -953,30 +1254,46 @@ void Gpu::FillTriangle(int x0, int y0, int x1, int y1, int x2, int y2, u32 rgb, 
         return;
     }
 
-    // R1818: 整数边函数增量步进（每像素 3 次加法取代 6 次 64 位乘法，100% 逐位等价）
-    const long long dx0 = (long long)(y1 - y2) * sign, dy0 = (long long)(x2 - x1) * sign;
-    const long long dx1 = (long long)(y2 - y0) * sign, dy1 = (long long)(x0 - x2) * sign;
-    const long long dx2 = (long long)(y0 - y1) * sign, dy2 = (long long)(x1 - x0) * sign;
-    long long w0Row = edge(x1, y1, x2, y2, minX, minY) * sign;
-    long long w1Row = edge(x2, y2, x0, y0, minX, minY) * sign;
-    long long w2Row = edge(x0, y0, x1, y1, minX, minY) * sign;
-    for (int y = minY; y <= maxY; y++) {
+    // R1818: 整数边函数增量步进 + 凸行早退 + 真 2x 高分支持
+    const int sc = (s_psxScale == 2) ? 2 : 1;
+    const int sx0 = x0 * sc, sy0 = y0 * sc;
+    const int sx1 = x1 * sc, sy1 = y1 * sc;
+    const int sx2 = x2 * sc, sy2 = y2 * sc;
+    int sMinX = minX * sc, sMinY = minY * sc;
+    int sMaxX = (maxX + 1) * sc - 1, sMaxY = (maxY + 1) * sc - 1;
+    ClipBoundsScaled(*this, sc, sMinX, sMinY, sMaxX, sMaxY);
+    if (sMinX > sMaxX || sMinY > sMaxY) return;
+    const long long dx0 = (long long)(sy1 - sy2) * sign, dy0 = (long long)(sx2 - sx1) * sign;
+    const long long dx1 = (long long)(sy2 - sy0) * sign, dy1 = (long long)(sx0 - sx2) * sign;
+    const long long dx2 = (long long)(sy0 - sy1) * sign, dy2 = (long long)(sx1 - sx0) * sign;
+    long long w0Row = edge(sx1, sy1, sx2, sy2, sMinX, sMinY) * sign;
+    long long w1Row = edge(sx2, sy2, sx0, sy0, sMinX, sMinY) * sign;
+    long long w2Row = edge(sx0, sy0, sx1, sy1, sMinX, sMinY) * sign;
+    const int fbW = 320 * sc;
+    u16* const dstBase = (sc == 2) ? s_psxHiFb : fb;
+    u32 hiDrawn = 0;
+    for (int y = sMinY; y <= sMaxY; y++) {
         long long w0 = w0Row, w1 = w1Row, w2 = w2Row;
-        u16* const row = fb + y * 320;
-        for (int x = minX; x <= maxX; x++) {
+        u16* const row = dstBase + y * fbW;
+        bool entered = false;
+        for (int x = sMinX; x <= sMaxX; x++) {
             if ((w0 | w1 | w2) >= 0) {
+                entered = true;
                 u16& px = row[x];
-                // R1037: 掩码位 —— check 位只画在已置位处，set 位把结果标上 bit15
                 if (!maskCheck || (px & 0x8000u)) {
                     px = semiOn ? Blend565(px, col, semiMode) : col;
                     if (maskSet) px |= 0x8000u;
-                    drawnPixels++;
+                    hiDrawn++;
                 }
+            } else if (entered) {
+                break;
             }
             w0 += dx0; w1 += dx1; w2 += dx2;
         }
         w0Row += dy0; w1Row += dy1; w2Row += dy2;
     }
+    if (sc == 2) { s_psxHiDirty = true; drawnPixels += (hiDrawn + 3u) >> 2; }
+    else drawnPixels += hiDrawn;
 }
 
 // ============================================================================
@@ -1015,77 +1332,109 @@ u16 Gpu::SampleTex(int u, int v, int depth)
 void Gpu::FillTexturedRect(int x, int y, int w, int h, int u0, int v0, int u1, int v1, int depth)
 {
     if (w <= 0 || h <= 0) return;
-    for (int j = 0; j < h; j++) {
+    const int i0 = (x < 0) ? -x : 0;
+    const int i1 = (x + w > 320) ? (320 - x) : w;
+    const int j0 = (y < 0) ? -y : 0;
+    const int j1 = (y + h > 240) ? (240 - y) : h;
+    if (i0 >= i1 || j0 >= j1) return;
+    PsxTexSampler samp;
+    samp.Init(*this, depth);
+    const bool oneToOne = (u1 - u0 == w - 1) && (v1 - v0 == h - 1);
+    const int denomW = (w > 1) ? (w - 1) : 1;
+    const int denomH = (h > 1) ? (h - 1) : 1;
+    for (int j = j0; j < j1; j++) {
         const int py = y + j;
-        if (py < 0 || py >= 240) continue;
-        const int v = v0 + (v1 - v0) * j / (h > 1 ? h - 1 : 1);
-        for (int i = 0; i < w; i++) {
+        const int v = oneToOne ? (v0 + j) : (v0 + (v1 - v0) * j / denomH);
+        u16* const row = fb + py * 320;
+        for (int i = i0; i < i1; i++) {
             const int px = x + i;
-            if (px < 0 || px >= 320) continue;
-            const int u = u0 + (u1 - u0) * i / (w > 1 ? w - 1 : 1);
-            u16 c = SampleTex(u, v, depth);
-            // 15bpp 的 0 视为透明（PSX 的透明位是 bit15，这里用全 0 近似）
+            const int u = oneToOne ? (u0 + i) : (u0 + (u1 - u0) * i / denomW);
+            const u16 c = samp.Sample(u, v);
             if (depth == 2 && c == 0) continue;
-            // R1019: 开了半透明就与背景混合（纹理绘制以前是直写）
-            fb[py * 320 + px] = semiOn ? Blend565(fb[py * 320 + px], c, (int)semiTrans) : c;
+            if (s_psxScale == 2) {
+                WriteHiBlock2x2(px, py, c, semiOn, (int)semiTrans, false, false);
+            } else {
+                row[px] = semiOn ? Blend565(row[px], c, (int)semiTrans) : c;
+            }
             drawnPixels++;
         }
     }
 }
 
-// ============================================================================
-// R1017: 纹理三角形 —— 重心坐标插值 + 最近邻采样
-//   浮点只用于 UV 插值，不参与坐标判定（坐标仍是整数边函数）。
-// ============================================================================
 void Gpu::FillTexturedTriangle(int x0, int y0, int u0, int v0,
                                int x1, int y1, int u1, int v1,
                                int x2, int y2, int u2, int v2, int depth)
 {
+    const int sc = (s_psxScale == 2) ? 2 : 1;
+    const int sx0 = x0 * sc, sy0 = y0 * sc;
+    const int sx1 = x1 * sc, sy1 = y1 * sc;
+    const int sx2 = x2 * sc, sy2 = y2 * sc;
     auto edge = [](int ax, int ay, int bx, int by, int px, int py) -> long long {
         return (long long)(bx - ax) * (py - ay) - (long long)(by - ay) * (px - ax);
     };
-    const long long area = edge(x0, y0, x1, y1, x2, y2);
+    const long long area = edge(sx0, sy0, sx1, sy1, sx2, sy2);
     if (area == 0) return;
 
-    int minX = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
-    int maxX = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
-    int minY = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
-    int maxY = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    int minX = sx0 < sx1 ? (sx0 < sx2 ? sx0 : sx2) : (sx1 < sx2 ? sx1 : sx2);
+    int maxX = sx0 > sx1 ? (sx0 > sx2 ? sx0 : sx2) : (sx1 > sx2 ? sx1 : sx2);
+    int minY = sy0 < sy1 ? (sy0 < sy2 ? sy0 : sy2) : (sy1 < sy2 ? sy1 : sy2);
+    int maxY = sy0 > sy1 ? (sy0 > sy2 ? sy0 : sy2) : (sy1 > sy2 ? sy1 : sy2);
     if (minX < 0) minX = 0;
     if (minY < 0) minY = 0;
-    if (maxX > 319) maxX = 319;
-    if (maxY > 239) maxY = 239;
+    if (maxX > 320 * sc - 1) maxX = 320 * sc - 1;
+    if (maxY > 240 * sc - 1) maxY = 240 * sc - 1;
+    if (minX > maxX || minY > maxY) return;
 
     const int sign = (area > 0) ? 1 : -1;
-    const double da = (double)(area * sign);
-    const long long dx0 = (long long)(y1 - y2) * sign, dy0 = (long long)(x2 - x1) * sign;
-    const long long dx1 = (long long)(y2 - y0) * sign, dy1 = (long long)(x0 - x2) * sign;
-    const long long dx2 = (long long)(y0 - y1) * sign, dy2 = (long long)(x1 - x0) * sign;
-    long long w0Row = edge(x1, y1, x2, y2, minX, minY) * sign;
-    long long w1Row = edge(x2, y2, x0, y0, minX, minY) * sign;
-    long long w2Row = edge(x0, y0, x1, y1, minX, minY) * sign;
+    const double invDa = 1.0 / (double)(area * sign);
+    const long long dx0 = (long long)(sy1 - sy2) * sign, dy0 = (long long)(sx2 - sx1) * sign;
+    const long long dx1 = (long long)(sy2 - sy0) * sign, dy1 = (long long)(sx0 - sx2) * sign;
+    const long long dx2 = (long long)(sy0 - sy1) * sign, dy2 = (long long)(sx1 - sx0) * sign;
+    long long w0Row = edge(sx1, sy1, sx2, sy2, minX, minY) * sign;
+    long long w1Row = edge(sx2, sy2, sx0, sy0, minX, minY) * sign;
+    long long w2Row = edge(sx0, sy0, sx1, sy1, minX, minY) * sign;
+
+    const double duDx = (double)(u0 * dx0 + u1 * dx1 + u2 * dx2) * invDa;
+    const double duDy = (double)(u0 * dy0 + u1 * dy1 + u2 * dy2) * invDa;
+    const double dvDx = (double)(v0 * dx0 + v1 * dx1 + v2 * dx2) * invDa;
+    const double dvDy = (double)(v0 * dy0 + v1 * dy1 + v2 * dy2) * invDa;
+    double uRow = (double)(u0 * w0Row + u1 * w1Row + u2 * w2Row) * invDa + 0.5;
+    double vRow = (double)(v0 * w0Row + v1 * w1Row + v2 * w2Row) * invDa + 0.5;
+
+    PsxTexSampler samp;
+    samp.Init(*this, depth);
+    const int fbW = 320 * sc;
+    u16* const dstBase = (sc == 2) ? s_psxHiFb : fb;
+    u32 hiDrawn = 0;
+
     for (int y = minY; y <= maxY; y++) {
         long long w0 = w0Row, w1 = w1Row, w2 = w2Row;
-        u16* const row = fb + y * 320;
+        double uf = uRow, vf = vRow;
+        u16* const row = dstBase + y * fbW;
+        bool entered = false;
         for (int x = minX; x <= maxX; x++) {
             if ((w0 | w1 | w2) >= 0) {
-                const double b0 = (double)w0 / da, b1 = (double)w1 / da, b2 = (double)w2 / da;
-                const int u = (int)(u0 * b0 + u1 * b1 + u2 * b2 + 0.5);
-                const int v = (int)(v0 * b0 + v1 * b1 + v2 * b2 + 0.5);
-                u16 c = SampleTex(u, v, depth);
+                entered = true;
+                const u16 c = samp.Sample((int)uf, (int)vf);
                 if (!(depth == 2 && c == 0)) {
                     u16& px2 = row[x];
-                    if (!maskCheck || (px2 & 0x8000u)) {      // R1037
-                        px2 = semiOn ? Blend565(px2, c, (int)semiTrans) : c;   // R1019
+                    if (!maskCheck || (px2 & 0x8000u)) {
+                        px2 = semiOn ? Blend565(px2, c, (int)semiTrans) : c;
                         if (maskSet) px2 |= 0x8000u;
-                        drawnPixels++;
+                        hiDrawn++;
                     }
                 }
+            } else if (entered) {
+                break;
             }
             w0 += dx0; w1 += dx1; w2 += dx2;
+            uf += duDx; vf += dvDx;
         }
         w0Row += dy0; w1Row += dy1; w2Row += dy2;
+        uRow += duDy; vRow += dvDy;
     }
+    if (sc == 2) { s_psxHiDirty = true; drawnPixels += (hiDrawn + 3u) >> 2; }
+    else drawnPixels += hiDrawn;
 }
 
 // ============================================================================

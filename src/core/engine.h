@@ -120,6 +120,9 @@ void SetGbaColorCorrection(bool on);
 bool GetGbaColorCorrection();
 void SetGbColorCorrection(bool on);
 bool GetGbColorCorrection();
+// PS1 真 2x (640x480) 内部分辨率 3D 光栅化（1=原生 320x240, 2=高清 640x480）
+void SetPsxGpuScale(int scale);
+int  GetPsxGpuScale();
 
 // R1842: 跨 16 核游戏内实时内存搜索器与每帧锁定冻结门面
 void MemSearchReset();

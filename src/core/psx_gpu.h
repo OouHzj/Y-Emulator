@@ -10,6 +10,7 @@
 typedef uint32_t u32;
 typedef int32_t  s32;
 typedef uint16_t u16;
+typedef int64_t  s64;
 
 struct Gpu {
     // GP0 收字状态：一条命令先收 opcode，再收 need-1 个参数
@@ -128,3 +129,10 @@ struct Gpu {
 };
 
 extern Gpu g_gpu;
+
+// 文件静态真 2x (640x480) 内部分辨率 3D 光栅化控制（零新增 struct Gpu 存档字段）
+void PsxSetGpuScale(int scale);
+int  PsxGetGpuScale();
+const u16* PsxGetHiResFb(int& w, int& h);
+void PsxSyncHiResTo1x();
+void PsxSync1xToHiRes();

@@ -116,9 +116,9 @@ void Psx::Step()
     const u32 pendVal = ldVal;
     ldReg = 0;
 
-    g_cd.Tick(1);   // R1042: CD 延迟中断计时
-    if (g_cd.irqPending) RaiseIrq(2);   // CD-ROM 的中断位是 bit2
-    CheckIrq();   // R1023: 有挂起中断且 SR 允许就进异常
+    if (__builtin_expect(g_cd.irqDelay > 0, 0)) g_cd.Tick(1);
+    if (__builtin_expect(g_cd.irqPending, 0)) RaiseIrq(2);
+    if (__builtin_expect((istat & imask) != 0u, 0)) CheckIrq();
     const u32 cur = pc;
     const u32 ins = Fetch(cur);
 
@@ -295,7 +295,12 @@ void Psx::Step()
         halted = true; haltReason = kHaltCop1; haltPc = cur; haltIns = ins;
         break;
     case 0x10:   // COP0（R992）
-        if (steps < 400 && getenv("PSX_TRACE")) LOGI("PSX cop0: ins=%08X rs=%u rt=%u rd=%u cop0rd=%08X r6=%08X", ins, rs, rt, rd, cop0[rd], r[6]);   // R993
+        {
+            static const bool s_psxTrace = (getenv("PSX_TRACE") != nullptr);
+            if (__builtin_expect(s_psxTrace && steps < 400, 0)) {
+                LOGI("PSX cop0: ins=%08X rs=%u rt=%u rd=%u cop0rd=%08X r6=%08X", ins, rs, rt, rd, cop0[rd], r[6]);
+            }
+        }
         if (ins & 0x02000000u) {                          // R1026: ERET
             if ((ins & 0x3Fu) == 0x18u) { pc = cop0[14]; npc = pc + 4; }
             else { halted = true; haltReason = kHaltCop0; haltPc = cur; haltIns = ins; }
@@ -311,6 +316,15 @@ void Psx::Step()
     // R992: 加载结果在**本条指令执行完之后**才落地；
     //   于是紧跟 LW 的那条指令读到的仍是旧值（真 R3000A 的行为）。
     if (pendReg) SetR(*this, pendReg, pendVal);
+}
+
+void Psx::RunFrameSteps(int budget)
+{
+    for (int i = 0; i < budget; ++i) {
+        Step();
+        if (__builtin_expect(halted, 0)) { halted = false; break; }
+    }
+    VBlank();
 }
 
 // ============================================================================
@@ -1116,6 +1130,7 @@ bool Psx::LoadState(const std::vector<u8>& in)
 // ============================================================================
 size_t Psx::SaveFullState(std::vector<u8>& out) const
 {
+    if (PsxGetGpuScale() == 2) PsxSyncHiResTo1x();
     SaveState(out);
     // GPU：帧缓冲原样拷贝
     for (int i = 0; i < 320 * 240; i++) {
@@ -1172,5 +1187,6 @@ bool Psx::LoadFullState(const std::vector<u8>& in)
         p += 16;
     }
     for (size_t i = 0; i < 512u * 1024u; i++) g_spu.ram[i] = in[p + i];
+    if (PsxGetGpuScale() == 2) PsxSync1xToHiRes();
     return true;
 }
