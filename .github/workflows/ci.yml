@@ -9,23 +9,32 @@ on:
 
 jobs:
   linux-cmake:
-    name: Linux · CMake Build, CTest & Verification Report
+    name: Linux · CMake + SDL2 Frontend, CTest & Report
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Install SDL2 development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsdl2-dev
 
       - name: Show toolchain versions
         run: |
           gcc --version | head -n 1
           g++ --version | head -n 1
           cmake --version | head -n 1
+          sdl2-config --version
 
-      - name: Configure CMake (C++20 / C11)
-        run: cmake -S . -B build-cli -DCMAKE_BUILD_TYPE=Release -DYBUILD_SDL=OFF
+      - name: Configure CMake (C++20 / C11 + real SDL2 frontend)
+        run: cmake -S . -B build-cli -DCMAKE_BUILD_TYPE=Release -DYBUILD_SDL=ON
 
-      - name: Build ycore, ycore-cli & ycore-safety-test
+      - name: Build ycore, ycore-cli, ycore-sdl & ycore-safety-test
         run: cmake --build build-cli --parallel
+
+      - name: Smoke-check compiled SDL2 desktop frontend
+        run: ./build-cli/ycore-sdl --help
 
       - name: Run CTest suite
         run: ctest --test-dir build-cli --output-on-failure
@@ -43,6 +52,42 @@ jobs:
           path: |
             TEST_REPORT-linux.md
             TEST_REPORT-linux.json
+
+  linux-sanitizers:
+    name: Linux · ASan + UBSan Memory Safety & Fixture Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake with AddressSanitizer + UndefinedBehaviorSanitizer
+        run: cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DYBUILD_SDL=OFF -DYBUILD_SANITIZERS=ON
+
+      - name: Build instrumented targets
+        run: cmake --build build-asan --parallel
+
+      - name: Run CTest (108+ safety & hardware tests) under ASan + UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: ctest --test-dir build-asan --output-on-failure -V
+
+      - name: Run 17-core deterministic fixtures under ASan + UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          python3 tools/ci_report.py --cmake-dir build-asan --out TEST_REPORT-asan.md --json TEST_REPORT-asan.json
+          cat TEST_REPORT-asan.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Sanitizer verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report-sanitizers
+          path: |
+            TEST_REPORT-asan.md
+            TEST_REPORT-asan.json
 
   windows-desktop:
     name: Windows · MinGW-w64 Build, CTest & Verification Report
@@ -90,3 +135,45 @@ jobs:
           path: |
             TEST_REPORT-win64.md
             TEST_REPORT-win64.json
+
+  android-apk:
+    name: Android · 3-ABI NDK Build & APK Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Ensure Android SDK 34, Build-Tools 34.0.0 & CMake 3.22.1
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "cmake;3.22.1"
+
+      - name: Generate Android Gradle project from android_src/
+        run: python3 tools/mk_android.py android
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build 3-ABI Android debug APK (arm64-v8a / armeabi-v7a / x86_64)
+        run: gradle -p android assembleDebug --no-daemon
+
+      - name: Verify APK ABIs, permissions whitelist & metadata
+        run: python3 tools/check_apk.py --debug android/app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Android debug APK artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk

@@ -118,6 +118,7 @@ public:
         u16 a2a = 0;
         u8  ntrl = 0;
         bool repeat = false;
+        bool terminated = false;
     } dma[8];
     u8 mdmaen = 0, hdmaen = 0;
 

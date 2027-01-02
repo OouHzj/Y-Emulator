@@ -215,6 +215,7 @@ struct Hw3dState {
     u8   alphaTestRef = 0;
     u32  clearColor = 0;
     u16  clearDepth = 0x7FFF;
+    u16  clrImgOfs = 0;
     u32  fogColor = 0;
     u16  fogOffset = 0;
     u8   fogTable[32] = {};
@@ -235,6 +236,8 @@ struct Hw3dState {
     std::vector<float> hiDepth;
     std::vector<u8>    hiPolyId;
     std::vector<u8>    hiFogFlag;
+    std::vector<u8>    hiStencil;
+    std::vector<u8>    hiTransPid;
     int  hiW = kW;
     int  hiH = kH;
     int  lastScale = 1;
@@ -262,6 +265,8 @@ struct Hw3dState {
             hiDepth.assign(n, 1.0f);
             hiPolyId.assign(n, 0);
             hiFogFlag.assign(n, 0);
+            hiStencil.assign(n, 0);
+            hiTransPid.assign(n, 0xFFu);
         }
         hiW = tw;
         hiH = th;
@@ -295,7 +300,7 @@ struct Hw3dState {
         std::memset(vecResult, 0, sizeof(vecResult));
         disp3dCnt = 0;
         std::memset(edgeColors, 0, sizeof(edgeColors));
-        alphaTestRef = 0; clearColor = 0; clearDepth = 0x7FFF;
+        alphaTestRef = 0; clearColor = 0; clearDepth = 0x7FFF; clrImgOfs = 0;
         fogColor = 0; fogOffset = 0;
         std::memset(fogTable, 0, sizeof(fogTable));
         std::memset(toonTable, 0, sizeof(toonTable));
@@ -307,6 +312,7 @@ struct Hw3dState {
         std::memset(frameColor, 0, sizeof(frameColor));
         std::memset(frameAlpha, 0, sizeof(frameAlpha));
         hiColor.clear(); hiAlpha.clear(); hiDepth.clear(); hiPolyId.clear(); hiFogFlag.clear();
+        hiStencil.clear(); hiTransPid.clear();
         hiW = kW; hiH = kH; lastScale = 1;
         hasFrame = false;
         swapCount = 0; lastPolyCount = 0; lastTriDrawn = 0;
@@ -658,8 +664,8 @@ struct Hw3dState {
                 rawS = (s16)(params[0] & 0xFFFFu);
                 rawT = (s16)(params[0] >> 16);
                 if (((texParam >> 30) & 3u) == 1u) {
-                    texS = (s16)(((s64)rawS * texMtx.m[0] + (s64)rawT * texMtx.m[4] + (s64)texMtx.m[8] + (s64)texMtx.m[12]) >> 12);
-                    texT = (s16)(((s64)rawS * texMtx.m[1] + (s64)rawT * texMtx.m[5] + (s64)texMtx.m[9] + (s64)texMtx.m[13]) >> 12);
+                    texS = (s16)(((s64)rawS * texMtx.m[0] + (s64)rawT * texMtx.m[4] + ((s64)texMtx.m[8] << 4) + ((s64)texMtx.m[12] << 4)) >> 12);
+                    texT = (s16)(((s64)rawS * texMtx.m[1] + (s64)rawT * texMtx.m[5] + ((s64)texMtx.m[9] << 4) + ((s64)texMtx.m[13] << 4)) >> 12);
                 } else {
                     texS = rawS;
                     texT = rawT;
@@ -1197,16 +1203,20 @@ static void RasterTriangle(const ScrVert& v0, const ScrVert& v1, const ScrVert& 
     float* const baseZ    = g_hw3d.hiDepth.data();
     u8*    const basePid  = g_hw3d.hiPolyId.data();
     u8*    const baseFog  = g_hw3d.hiFogFlag.data();
+    u8*    const baseStn  = g_hw3d.hiStencil.data();
+    u8*    const baseTpid = g_hw3d.hiTransPid.data();
 
     g_hw3d.lastTriDrawn++;
 
     for (int y = minY; y <= maxY; ++y) {
         const size_t rowOff = (size_t)y * (size_t)rw;
-        u16*   dstCol = baseCol + rowOff;
-        u8*    dstAlp = baseAlp + rowOff;
-        float* dstZ   = baseZ   + rowOff;
-        u8*    dstPid = basePid + rowOff;
-        u8*    dstFog = baseFog + rowOff;
+        u16*   dstCol  = baseCol  + rowOff;
+        u8*    dstAlp  = baseAlp  + rowOff;
+        float* dstZ    = baseZ    + rowOff;
+        u8*    dstPid  = basePid  + rowOff;
+        u8*    dstFog  = baseFog  + rowOff;
+        u8*    dstStn  = baseStn  + rowOff;
+        u8*    dstTpid = baseTpid + rowOff;
 
         float w0 = w0Row, w1 = w1Row, w2 = w2Row;
         for (int x = minX; x <= maxX; ++x, w0 += d0x, w1 += d1x, w2 += d2x) {
@@ -1220,11 +1230,21 @@ static void RasterTriangle(const ScrVert& v0, const ScrVert& v1, const ScrVert& 
             if (invW <= 1e-8f) continue;
             const float w = 1.0f / invW;
             const float depth = g_hw3d.wBuffering ? w : (l0 * a.depth + l1 * b.depth + l2 * c.depth);
+            const float eqTol = g_hw3d.wBuffering ? std::max(256.0f, dstZ[x] * 0.002f) : 0.002f;
+            const bool depthPass = equalDepth ? (std::fabs(depth - dstZ[x]) <= eqTol) : (depth < dstZ[x]);
 
-            if (equalDepth) {
-                if (std::fabs(depth - dstZ[x]) > 0.002f) continue;
+            if (polyMode == 3) {
+                if (polyId == 0) {
+                    // 阴影体积掩码：深度测试失败时置位模板，不写色/深
+                    if (!depthPass) dstStn[x] = 1u;
+                    continue;
+                }
+                const bool stnHit = (dstStn[x] != 0u);
+                dstStn[x] = 0u;
+                if (!stnHit || !depthPass || dstPid[x] == polyId) continue;
             } else {
-                if (depth >= dstZ[x]) continue;
+                if (!depthPass) continue;
+                if (isTranslucent && dstTpid[x] == polyId) continue;
             }
 
             int vr = (int)((l0 * a.rW + l1 * b.rW + l2 * c.rW) * w + 0.5f);
@@ -1282,16 +1302,19 @@ static void RasterTriangle(const ScrVert& v0, const ScrVert& v1, const ScrVert& 
                 dstCol[x] = Rgb5ToRgb565(outR, outG, outB);
                 dstAlp[x] = (u8)std::max((int)dstAlp[x], fa);
                 dstFog[x] &= polyFog;
+                if (polyMode != 3) dstTpid[x] = polyId;
+                else dstPid[x] = polyId;
                 if (xluDepthWr) dstZ[x] = depth;
             } else {
                 dstCol[x] = Rgb5ToRgb565(fr, fg, fb);
                 dstAlp[x] = (u8)fa;
                 dstFog[x] = polyFog;
-                if (!isTranslucent) {
+                if (!isTranslucent || polyMode == 3) {
                     dstPid[x] = polyId;
-                    dstZ[x] = depth;
-                } else if (xluDepthWr) {
-                    dstZ[x] = depth;
+                    if (polyMode != 3 || xluDepthWr) dstZ[x] = depth;
+                } else {
+                    dstTpid[x] = polyId;
+                    if (xluDepthWr) dstZ[x] = depth;
                 }
             }
         }
@@ -1456,27 +1479,57 @@ static void RenderSubmittedFrame(const NDS& nds)
     const u8  clrPid = (u8)((g_hw3d.clearColor >> 24) & 63u);
     const float clrZ = g_hw3d.wBuffering ? 1e30f : ((float)g_hw3d.clearDepth / 32767.0f + 1e-4f);
 
+    const bool useClrImg = (g_hw3d.disp3dCnt & 0x4000u) != 0;
+    VramTexView tv;
+    const bool builtTv = useClrImg || !g_hw3d.renderList.empty();
+    if (builtTv) tv.Build(nds);
+
     u16* const dstCol = (sc == 1) ? g_hw3d.frameColor : g_hw3d.hiColor.data();
     u8*  const dstAlp = (sc == 1) ? g_hw3d.frameAlpha : g_hw3d.hiAlpha.data();
-    for (size_t i = 0; i < total; ++i) {
-        dstCol[i] = clrRgb;
-        dstAlp[i] = clrAlp;
-        g_hw3d.hiDepth[i] = clrZ;
-        g_hw3d.hiPolyId[i] = clrPid;
-        g_hw3d.hiFogFlag[i] = clrFog;
+    std::fill(g_hw3d.hiStencil.begin(), g_hw3d.hiStencil.end(), (u8)0u);
+    std::fill(g_hw3d.hiTransPid.begin(), g_hw3d.hiTransPid.end(), (u8)0xFFu);
+    if (useClrImg && tv.texSlot[2] && tv.texSlot[3]) {
+        const u32 ofsX = g_hw3d.clrImgOfs & 0xFFu;
+        const u32 ofsY = (g_hw3d.clrImgOfs >> 8) & 0xFFu;
+        for (int y = 0; y < rh; ++y) {
+            const u32 sy = ((u32)(y / sc) + ofsY) & 0xFFu;
+            const size_t row = (size_t)y * (size_t)rw;
+            for (int x = 0; x < rw; ++x) {
+                const u32 sx = ((u32)(x / sc) + ofsX) & 0xFFu;
+                const u32 off = (sy * 256u + sx) * 2u;
+                const u16 c16 = (u16)(tv.texSlot[2][off] | (tv.texSlot[2][off + 1] << 8));
+                const u16 d16 = (u16)(tv.texSlot[3][off] | (tv.texSlot[3][off + 1] << 8));
+                const u32 d15 = d16 & 0x7FFFu;
+                const size_t i = row + (size_t)x;
+                dstCol[i] = Bgr555ToRgb565((u16)(c16 & 0x7FFFu));
+                dstAlp[i] = (c16 & 0x8000u) ? 31u : 0u;
+                g_hw3d.hiDepth[i] = g_hw3d.wBuffering
+                    ? ((d15 >= 0x7FFFu) ? 1e30f : ((float)d15 * 8.0f))
+                    : ((float)d15 / 32767.0f + 1e-4f);
+                g_hw3d.hiPolyId[i] = clrPid;
+                g_hw3d.hiFogFlag[i] = (u8)((d16 >> 15) & 1u);
+            }
+        }
+    } else {
+        for (size_t i = 0; i < total; ++i) {
+            dstCol[i] = clrRgb;
+            dstAlp[i] = clrAlp;
+            g_hw3d.hiDepth[i] = clrZ;
+            g_hw3d.hiPolyId[i] = clrPid;
+            g_hw3d.hiFogFlag[i] = clrFog;
+        }
     }
 
     if (!g_hw3d.renderList.empty()) {
-        VramTexView tv;
-        tv.Build(nds);
         const float fScale = (float)sc;
 
-        // 2. 两趟光栅化：先不透明多边形，后半透明多边形
+        // 2. 两趟光栅化：先不透明多边形，后半透明与阴影体积多边形
         for (int pass = 0; pass < 2; ++pass) {
             for (const PolyRec& pr : g_hw3d.renderList) {
+                const int polyMode = (int)((pr.attr >> 4) & 3u);
                 const int polyAlpha = (int)((pr.attr >> 16) & 31u);
                 const int texFmt = (int)((pr.texParam >> 26) & 7u);
-                const bool isXlu = (polyAlpha > 0 && polyAlpha < 31) || (texFmt == 1 || texFmt == 6);
+                const bool isXlu = (polyMode == 3) || (polyAlpha > 0 && polyAlpha < 31) || (texFmt == 1 || texFmt == 6);
                 if ((pass == 0) == isXlu) continue;
 
                 ClipVert clipped[12];
@@ -1671,7 +1724,12 @@ void WriteRenderReg(u32 reg, u32 v, int size)
         }
         return;
     }
-    if (reg == 0x354u) { g_hw3d.clearDepth = (u16)(v & 0x7FFFu); return; }
+    if (reg == 0x354u) {
+        g_hw3d.clearDepth = (u16)(v & 0x7FFFu);
+        if (size == 4) g_hw3d.clrImgOfs = (u16)((v >> 16) & 0xFFFFu);
+        return;
+    }
+    if (reg == 0x356u) { g_hw3d.clrImgOfs = (u16)(v & 0xFFFFu); return; }
     if (reg >= 0x358u && reg < 0x35Cu) {  // FOG_COLOR
         if (size == 4 && reg == 0x358u) {
             g_hw3d.fogColor = v;
@@ -1710,6 +1768,7 @@ u32 ReadRenderReg(u32 reg, int size)
     else if (reg == 0x340u) out = g_hw3d.alphaTestRef;
     else if (reg == 0x350u) out = g_hw3d.clearColor;
     else if (reg == 0x354u) out = g_hw3d.clearDepth;
+    else if (reg == 0x356u) out = g_hw3d.clrImgOfs;
     else if (reg == 0x358u) out = g_hw3d.fogColor;
     else if (reg == 0x35Cu) out = g_hw3d.fogOffset;
     if (size == 1) return out & 0xFFu;

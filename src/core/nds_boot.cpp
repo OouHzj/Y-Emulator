@@ -310,14 +310,20 @@ struct SpiState {
     // ConvResult：最近一次转换结果（12 位）。
     int tsDataPos = 0;
     u16 tsConv = 0;
+    u8  pmicReg[5] = { 0x0D, 0x00, 0x00, 0x00, 0x00 };
+    u8  pmicCmd = 0;
+    bool pmicHasCmd = false;
 };
 static SpiState g_spi[2];
 
 void NDS::SPIReset(int cpu)
 {
     bool wel = g_spi[cpu].fwWriteEn;
+    u8 savedPmic[5];
+    memcpy(savedPmic, g_spi[cpu].pmicReg, sizeof(savedPmic));
     g_spi[cpu] = SpiState();
     g_spi[cpu].fwWriteEn = wel;
+    memcpy(g_spi[cpu].pmicReg, savedPmic, sizeof(savedPmic));
 }
 
 // 从设备实际传输（不含片选释放逻辑；由 NDS::SPITransfer 包装）
@@ -404,8 +410,20 @@ static void SpiDoTransfer(NDS* n, int cpu, u8 out, u8* in)
         else st.tsDataPos++;
         return;
     }
-    if (dev == 0) {   // 电源管理
-        *in = 0;
+    if (dev == 0) {   // 电源管理 PMIC（5 字节内部寄存器：支持麦克风放大器开关与增益读写）
+        if (!st.pmicHasCmd) {
+            st.pmicCmd = out;
+            st.pmicHasCmd = true;
+            *in = 0;
+        } else {
+            const int reg = st.pmicCmd & 7;
+            if (st.pmicCmd & 0x80) {
+                *in = (reg < 5) ? st.pmicReg[reg] : 0;
+            } else {
+                if (reg < 5) st.pmicReg[reg] = out;
+                *in = 0;
+            }
+        }
         return;
     }
     *in = 0;
@@ -508,6 +526,12 @@ bool NDS::SaveAuxTransfer(u8 out, u8* in)
                 saveAddrLen = SaveAddrBytes(); saveState = 1; break;
             case 0x06: saveWriteEnable = true;  saveState = 5; break;   // WREN
             case 0x04: saveWriteEnable = false; saveState = 5; break;   // WRDI
+            case 0x60: case 0xC7:                                       // 整片擦除（需 WREN）
+                if (saveWriteEnable) {
+                    std::fill(save.begin(), save.end(), (u8)0xFF);
+                    saveDirty = true; saveEraseOps++; saveWriteEnable = false;
+                }
+                saveState = 5; break;
             case 0x05: saveState = 3; break;                            // RDSR
             case 0x01: saveState = 4; break;                            // WRSR
             case 0x9F: saveState = 6; saveCnt = 0; break;                // RDID（3 字节循环输出）
@@ -529,8 +553,9 @@ bool NDS::SaveAuxTransfer(u8 out, u8* in)
                 saveState = 2;
                 if (g_savDbg && g_savLog < 3000) { g_savLog++; LOGI("存档: %s 地址=0x%X", (saveCmd == 0x02) ? "页写" : "EEPROM写", saveAddr); }
             } else if (saveCmd == 0xD8 || saveCmd == 0x20 || saveCmd == 0xDB) {
-                u32 len = (saveCmd == 0x20) ? 0x1000 : ((saveCmd == 0xD8) ? 0x10000 : sz);
-                u32 base = (saveCmd == 0xDB) ? 0 : (saveAddr & ~(len - 1));
+                // 0xDB = 256B 页擦除，0x20 = 4KB 扇区擦除，0xD8 = 64KB 块擦除
+                u32 len = (saveCmd == 0x20) ? 0x1000u : ((saveCmd == 0xD8) ? 0x10000u : 0x100u);
+                u32 base = saveAddr & ~(len - 1u);
                 if (saveWriteEnable) {
                     for (u32 i = 0; i < len && base + i < sz; i++) save[base + i] = 0xFF;
                     saveDirty = true; saveEraseOps++; saveWriteEnable = false;
@@ -575,8 +600,7 @@ bool NDS::SaveAuxTransfer(u8 out, u8* in)
         if (SaveIsCmd(out)) { saveResync++; saveState = 0; return SaveAuxTransfer(out, in); }
         *in = saveWriteEnable ? 0x02 : 0x00;
         return true;
-    case 4:   // WRSR：1 字节数据，之后按"就绪"应答
-        if (SaveIsCmd(out)) { saveResync++; saveState = 0; return SaveAuxTransfer(out, in); }
+    case 4:   // WRSR：1 字节数据（合法状态值 0x02/0x04/0x06 不得当命令重同步）
         saveState = 5; *in = 0x00; return true;
     case 6: { // RDID：3 字节循环输出（ST M25PE 系列 512 KB 档）
         if (SaveIsCmd(out)) { saveResync++; saveState = 0; return SaveAuxTransfer(out, in); }
@@ -600,6 +624,8 @@ bool NDS::SaveLoadFile(const std::string& path)
     std::vector<u8> bytes;
     if (!yandroid::ReadBinaryFile(path, bytes, 0x800000)) return false;
     save.swap(bytes);   // 读取完整后再按文件尺寸切换保存容量
+    if (!save.empty() && save.size() <= 0x10000u) saveAddrBytesCfg = 2;
+    else if (save.size() > 0x10000u) saveAddrBytesCfg = 3;
     saveDirty = false;
     LOGI("存档: 载入 %s（%zu 字节，地址字节数=%d）", path.c_str(), save.size(), SaveAddrBytes());
     return true;
@@ -1087,6 +1113,7 @@ bool NDS::LoadROM(const std::string& path, std::string& err)
          romTitle.c_str(), gameCode.c_str(), arm9RomOff, arm9Size, arm9Entry, arm7RomOff, arm7Size, arm7Entry);
     // 核实例会跨游戏复用。新卡带从空白芯片开始，软复位则保留已有存档。
     save.assign(0x80000, 0xFF);
+    saveAddrBytesCfg = 3;
     saveDirty = false;
     savePath.clear();
     loaded = true;

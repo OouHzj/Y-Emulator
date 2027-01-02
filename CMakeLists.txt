@@ -111,6 +111,13 @@ if(MSVC)
     target_compile_options(ycore PRIVATE /utf-8)
 endif()
 
+option(YBUILD_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer (GCC/Clang)" OFF)
+if(YBUILD_SANITIZERS AND NOT MSVC)
+    set(YSAN_FLAGS -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+    target_compile_options(ycore PUBLIC ${YSAN_FLAGS})
+    target_link_options(ycore PUBLIC ${YSAN_FLAGS})
+endif()
+
 add_executable(ycore-cli "${CMAKE_CURRENT_SOURCE_DIR}/tools/cli_main.cpp")
 target_link_libraries(ycore-cli PRIVATE ycore)
 

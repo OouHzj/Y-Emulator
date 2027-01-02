@@ -47,9 +47,10 @@
 Key features:
 - 🎮 **Unified Multi-System Engine (18 Cores + J2ME)**: Covers NDS, GBA, GB/GBC, NES, SNES/SFC, Mega Drive, PS1, Saturn, N64, PCE, WSC, SMS, CPS1, CPS2, NeoGeo, MSX, ZX Spectrum, DOS, and J2ME (MIDP). See [docs/CORE_VERDICTS.md](docs/CORE_VERDICTS.md) for honest maturity levels and known boundaries.
 - 🎨 **NDS HD 2.0 External 2K Texture Engine**: Non-invasive display-layer replacement supporting 1×–6× (`1536×1152` per screen), BG0–3 (including 256-color extended palettes) + OAM sprites, 16K paged atlases (`atlas.txt`), strict ROM fingerprint isolation, write-epoch key caching, and zero-redundancy 2D skip. **Original ROMs, native VRAM, and save states remain completely untouched.**
-- 🖥️ **Modern Win64 Desktop Frontend**: Native Win32 + GDI+ dark-emerald library with in-place multi-ROM import, instant search, platform filters, favorites & tags, read-only 2K atlas detection, translucent in-game HUD with live HD hit rate, XInput controllers, rewind, save states, and built-in Action Replay cheat engine + memory scanner.
+- 🖥️ **Modern Win64 Desktop Frontend**: Native Win32 + GDI+ dark-emerald library with native drag-and-drop import, in-place multi-ROM import, instant search, platform filters, favorites & tags, read-only 2K atlas detection, translucent in-game HUD with live HD hit rate, unified all-core battery persistence, XInput controllers, rewind, save states, NDS mic/lid/RTC hotkeys, and built-in Action Replay cheat engine + memory scanner.
+- 🐧 **Playable Linux / macOS SDL2 Desktop Frontend & CLI**: Complete SDL2 windowing, 48 kHz audio, NDS dual-screen layouts & mouse touch, GameController hotplug, archive resolution, save states, rewind, and NDS HD 2.0, alongside headless `ycore-cli`.
 - 📱 **Native Android Frontend**: 36 pure-Java UI modules + JNI + OpenGL ES shaders (Sharp Bilinear / CRT / LCD / Vibrant) + low-latency AAudio, per-core adaptive virtual controls, free dual-screen layout dragging, zero-permission software mic blow, offline cheat support, and **automatic 2K pack loading on game start**.
-- 🧪 **Reproducible verification** with CMake, CTest and [`tools/ci_report.py`](tools/ci_report.py) covers 17 bundled fixtures, 73 safety and regression checks, and Windows self-checks. Reports distinguish passing, failing, skipped and untested suites.
+- 🧪 **Reproducible 4-Job Verification & Sanitizers**: CMake, CTest, and [`tools/ci_report.py`](tools/ci_report.py) run on Linux (real SDL2), Linux ASan + UBSan, Windows MinGW-w64, and Android 3-ABI NDK CI — covering 17 bundled fixtures, **108** safety & hardware regression checks, Windows 14-suite self-checks, and APK permission whitelist validation.
 - 🔒 **Offline & Privacy-First**: Zero telemetry, zero analytics, zero network calls, and documented local sandbox boundaries in [`SECURITY.md`](SECURITY.md).
 
 ---
@@ -118,9 +119,10 @@ Y-Emulator is distributed as a whole under [**GPL-3.0**](LICENSE). The following
 Passing minimal open-source fixtures in a clean clone proves build health, core boot, deterministic output, and boundary safety — it does **not** claim broad commercial game compatibility. Every automated report (`python3 tools/ci_report.py`) explicitly distinguishes:
 
 - **Executed & Reproducible in Clean-Clone CI (`PASS / FAIL`)**:
-  - `ycore-cli --selftest` (Linux & Windows)
-  - [`ycore-safety-test`](tools/safety_test.cpp) runs **73 checks** on Linux and Windows, including malformed ROMs and archives, DOS sandbox isolation, save integrity, rewind across game sessions, dual-screen scaling, and audio diagnostics.
-  - **17 bundled open-source fixtures** with deterministic screen hash verification (Linux & Windows)
+  - `ycore-cli --selftest` & real SDL2 `ycore-sdl` build (Linux & Windows)
+  - [`ycore-safety-test`](tools/safety_test.cpp) runs **108 checks** across Linux, **ASan + UBSan**, and Windows — covering malformed ROMs and archives, DOS sandbox isolation, all-core battery reset/isolation, PS1/GB/GBA/SFC/NDS hardware fixes, cross-session rewind, dual-screen scaling, and AudioDsp edge cases
+  - **17 bundled open-source fixtures** with deterministic screen hash verification (Linux, ASan + UBSan, & Windows)
+  - **Android 3-ABI NDK Debug APK build & whitelist verification** (`arm64-v8a` / `armeabi-v7a` / `x86_64`, `ubuntu-latest` CI)
   - `hmds.exe --selfcheck`: **14 ROM-free suites (688 assertions)** (Windows)
   - `tools/nds_hd_check.py`: **6 NDS HD 2.0 pixel/atlas parity & fallback suites** (Windows)
 - **Not Bundled / Hardware-Dependent (`SKIPPED` or `NOT-RUN`)**:

@@ -164,8 +164,8 @@ void Spu::Render(s16* out, int frames)
 // ============================================================================
 void Spu::RegWr(u32 off, u32 v)
 {
-    // KON/KOFF：0x188 / 0x18C（低/高 16 个声部）
-    if (off == 0x188u || off == 0x18Cu) {
+    // KON: 0x188 (voices 0..15) / 0x18A (voices 16..23)
+    if (off == 0x188u || off == 0x18Au) {
         const int base = (off == 0x188u) ? 0 : 16;
         for (int i = 0; i < 16; i++) {
             if (v & (1u << i)) {
@@ -174,6 +174,17 @@ void Spu::RegWr(u32 off, u32 v)
                     NoteOn(vi, voices[vi].startAddr);
                     voices[vi].pitch = voices[vi].pitch ? voices[vi].pitch : 0x1000;
                 }
+            }
+        }
+        return;
+    }
+    // KOFF: 0x18C (voices 0..15) / 0x18E (voices 16..23)
+    if (off == 0x18Cu || off == 0x18Eu) {
+        const int base = (off == 0x18Cu) ? 0 : 16;
+        for (int i = 0; i < 16; i++) {
+            if (v & (1u << i)) {
+                const int vi = base + i;
+                if (vi < 24) NoteOff(vi);
             }
         }
         return;

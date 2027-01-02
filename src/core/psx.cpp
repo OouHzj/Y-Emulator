@@ -202,29 +202,39 @@ void Psx::Step()
     //   R1107 前 LWC2 是空实现（把 dr[rt] 赋给自己），指令不报错但什么也没读。
     case 0x32: g_gte.dr[rt] = Rd(r[rs] + (u32)simm); break;                                           // LWC2
     case 0x3A: Wr(r[rs] + (u32)simm, (u32)g_gte.dr[rt]); break;                                       // SWC2
-    case 0x20: { const u32 a = PhysAddr(r[rs] + (u32)simm); if (rt) {   // R1106/R1864: 先映射 + BIOS 读
+    case 0x20: { const u32 a = PhysAddr(r[rs] + (u32)simm); if (rt) {
+        const bool sp = (a >= 0x1F800000u && a < 0x1F800400u);
         const bool io = (a >= 0x1F801000u && a < 0x1F802000u);
         const bool bio = (a >= 0x1FC00000u && a < 0x1FC80000u);
-        const u8 b = io ? (u8)(IoRd(a) & 0xFFu) : (bio ? BiosRd8(a - 0x1FC00000u) : ram[a & 0x1FFFFF]);
-        ldReg = (int)rt; ldVal = (u32)(int32_t)(int8_t)b; } } break;   // LB（挂起）
-    case 0x21: { const u32 a = PhysAddr(r[rs] + (u32)simm); if (rt) {   // R1106/R1864
+        const u8 b = sp ? ScratchRd8(a - 0x1F800000u)
+                        : (io ? (u8)(IoRd(a) & 0xFFu) : (bio ? BiosRd8(a - 0x1FC00000u) : ram[a & 0x1FFFFF]));
+        ldReg = (int)rt; ldVal = (u32)(int32_t)(int8_t)b; } } break;   // LB
+    case 0x21: { const u32 a = PhysAddr(r[rs] + (u32)simm); if (rt) {
+        const bool sp = (a >= 0x1F800000u && a < 0x1F800400u);
         const bool io = (a >= 0x1F801000u && a < 0x1F802000u);
         const bool bio = (a >= 0x1FC00000u && a < 0x1FC80000u);
-        const u16 h = io ? (u16)(IoRd(a) & 0xFFFFu)
-                         : (bio ? BiosRd16(a - 0x1FC00000u)
-                                : (u16)(ram[a & 0x1FFFFF] | (ram[(a + 1) & 0x1FFFFF] << 8)));
-        ldReg = (int)rt; ldVal = (u32)(int32_t)(int16_t)h; } } break;   // LH（挂起）
-    case 0x23: if (rt) { ldReg = (int)rt; ldVal = Rd(r[rs] + (u32)simm); } break;   // LW（挂起）
-    case 0x24: { const u32 a = PhysAddr(r[rs] + (u32)simm); if (rt) {   // R1106/R1864
+        const u16 h = sp ? ScratchRd16(a - 0x1F800000u)
+                         : (io ? (u16)(IoRd(a) & 0xFFFFu)
+                               : (bio ? BiosRd16(a - 0x1FC00000u)
+                                      : (u16)(ram[a & 0x1FFFFF] | (ram[(a + 1) & 0x1FFFFF] << 8))));
+        ldReg = (int)rt; ldVal = (u32)(int32_t)(int16_t)h; } } break;   // LH
+    case 0x23: if (rt) { ldReg = (int)rt; ldVal = Rd(r[rs] + (u32)simm); } break;   // LW
+    case 0x24: { const u32 a = PhysAddr(r[rs] + (u32)simm); if (rt) {
+        const bool sp = (a >= 0x1F800000u && a < 0x1F800400u);
         const bool io = (a >= 0x1F801000u && a < 0x1F802000u);
         const bool bio = (a >= 0x1FC00000u && a < 0x1FC80000u);
-        ldReg = (int)rt; ldVal = io ? (IoRd(a) & 0xFFu) : (bio ? (u32)BiosRd8(a - 0x1FC00000u) : ram[a & 0x1FFFFF]); } } break;   // LBU（挂起）
-    case 0x25: { const u32 a = PhysAddr(r[rs] + (u32)simm); if (rt) {   // R1106/R1864
+        ldReg = (int)rt;
+        ldVal = sp ? (u32)ScratchRd8(a - 0x1F800000u)
+                   : (io ? (IoRd(a) & 0xFFu) : (bio ? (u32)BiosRd8(a - 0x1FC00000u) : ram[a & 0x1FFFFF])); } } break;   // LBU
+    case 0x25: { const u32 a = PhysAddr(r[rs] + (u32)simm); if (rt) {
+        const bool sp = (a >= 0x1F800000u && a < 0x1F800400u);
         const bool io = (a >= 0x1F801000u && a < 0x1F802000u);
         const bool bio = (a >= 0x1FC00000u && a < 0x1FC80000u);
-        ldReg = (int)rt; ldVal = io ? (IoRd(a) & 0xFFFFu)
-                                    : (bio ? (u32)BiosRd16(a - 0x1FC00000u)
-                                           : (u32)(ram[a & 0x1FFFFF] | (ram[(a + 1) & 0x1FFFFF] << 8))); } } break;   // LHU（挂起）
+        ldReg = (int)rt;
+        ldVal = sp ? (u32)ScratchRd16(a - 0x1F800000u)
+                   : (io ? (IoRd(a) & 0xFFFFu)
+                         : (bio ? (u32)BiosRd16(a - 0x1FC00000u)
+                                : (u32)(ram[a & 0x1FFFFF] | (ram[(a + 1) & 0x1FFFFF] << 8)))); } } break;   // LHU
     // R1102: LWL/LWR —— 非对齐加载（MIPS I 标准指令）
     //   PS1 是**小端**机器，LWL/LWR 的定义随端序变化：下面的表是小端版
     //   小端 LWL(k) == 大端 LWR(3-k)，两者正好互换（见 PSX_NOTES 第十七节）
@@ -249,11 +259,13 @@ void Psx::Step()
         default: v = (v & 0xFFFFFF00u) | (w >> 24); break;
         }
         ldReg = (int)rt; ldVal = v; } } break;                        // LWR（挂起）
-    case 0x28: { const u32 a = PhysAddr(r[rs] + (u32)simm);   // R1106: 先映射
-        if (a >= 0x1F801000u && a < 0x1F802000u) { IoWr(a, r[rt] & 0xFFu); }   // R1029b: 走 IO 分派
+    case 0x28: { const u32 a = PhysAddr(r[rs] + (u32)simm);
+        if (a >= 0x1F800000u && a < 0x1F800400u) { ScratchWr8(a - 0x1F800000u, (u8)(r[rt] & 0xFFu)); }
+        else if (a >= 0x1F801000u && a < 0x1F802000u) { IoWr(a, r[rt] & 0xFFu); }
         else ram[a & 0x1FFFFF] = (u8)(r[rt] & 0xFF); } break;         // SB
-    case 0x29: { const u32 a = PhysAddr(r[rs] + (u32)simm);   // R1106
-        if (a >= 0x1F801000u && a < 0x1F802000u) { IoWr(a, r[rt] & 0xFFFFu); }   // R1029b
+    case 0x29: { const u32 a = PhysAddr(r[rs] + (u32)simm);
+        if (a >= 0x1F800000u && a < 0x1F800400u) { ScratchWr16(a - 0x1F800000u, (u16)(r[rt] & 0xFFFFu)); }
+        else if (a >= 0x1F801000u && a < 0x1F802000u) { IoWr(a, r[rt] & 0xFFFFu); }
         else { ram[a & 0x1FFFFF] = (u8)(r[rt] & 0xFF); ram[(a + 1) & 0x1FFFFF] = (u8)((r[rt] >> 8) & 0xFF); } } break;   // SH
     case 0x2B: Wr(r[rs] + (u32)simm, r[rt]); break;                            // SW
     case 0x12:   // R1004: COP2（GTE）
@@ -373,6 +385,222 @@ bool Psx::LoadExe(const char* path, std::string& err)
 //   GP0 写 0x1F801810、GP1 写 0x1F801814（本轮 GP1 只保存命令字）
 //   读 0x1F801810 = GPUREAD（占位 0）；读 0x1F801814 = GPUSTAT
 // ============================================================================
+// File-static 1KB Scratchpad (0x1F800000-0x1F8003FF) & 128KB Memory Card + SIO0 state.
+// Kept out of `struct Psx` so SaveFullState layout remains 100% backward-compatible.
+namespace {
+constexpr size_t kPsxMemCardSize = 128u * 1024u;
+constexpr u32 kPsxMcSectors = 1024u;
+u8   s_psxScratch[1024] = {};
+u8   s_psxMc[kPsxMemCardSize] = {};
+bool s_psxMcInit = false;
+bool s_psxMcDirty = false;
+u16  s_sioMode = 0;
+u16  s_sioCtrl = 0;
+u16  s_sioBaud = 0x0088u;
+int  s_sioDev = 0;       // 0=idle/pad-default, 1=pad (0x01), 2=memcard (0x81)
+u8   s_mcCmd = 0;        // 0x52=Read, 0x57=Write, 0x53=GetID
+int  s_mcStep = 0;
+u8   s_mcFlag = 0x08u;   // bit3 = directory not read/freshly inserted; cleared after write
+u16  s_mcSector = 0;
+u8   s_mcMsb = 0;
+u8   s_mcLsb = 0;
+u8   s_mcXor = 0;
+u8   s_mcBuf[128] = {};
+u8   s_sioRx = 0xFFu;
+bool s_sioRxPending = false;
+
+void EnsurePsxMemCardFormatted()
+{
+    if (s_psxMcInit) return;
+    s_psxMcInit = true;
+    std::memset(s_psxMc, 0, sizeof(s_psxMc));
+    // Standard PS1 Memory Card header sector 0 ("MC" + XOR checksum) and empty directory entries
+    s_psxMc[0] = 'M'; s_psxMc[1] = 'C'; s_psxMc[127] = 0x0Eu;
+    for (int f = 1; f <= 15; ++f) {
+        u8* e = &s_psxMc[f * 128];
+        e[0] = 0xA0u; e[8] = 0xFFu; e[9] = 0xFFu; e[127] = 0xA0u;
+    }
+    for (int b = 16; b <= 35; ++b) {
+        u8* e = &s_psxMc[b * 128];
+        e[0] = 0xFFu; e[1] = 0xFFu; e[2] = 0xFFu; e[3] = 0xFFu;
+        e[8] = 0xFFu; e[9] = 0xFFu;
+    }
+}
+}  // namespace
+
+u8   Psx::ScratchRd8(u32 off)  { return s_psxScratch[off & 0x3FFu]; }
+u16  Psx::ScratchRd16(u32 off) {
+    const u32 o = off & 0x3FFu;
+    return (u16)s_psxScratch[o] | ((u16)s_psxScratch[(o + 1u) & 0x3FFu] << 8);
+}
+u32  Psx::ScratchRd32(u32 off) {
+    const u32 o = off & 0x3FCu;
+    return (u32)s_psxScratch[o] | ((u32)s_psxScratch[o + 1u] << 8) |
+           ((u32)s_psxScratch[o + 2u] << 16) | ((u32)s_psxScratch[o + 3u] << 24);
+}
+void Psx::ScratchWr8(u32 off, u8 v) { s_psxScratch[off & 0x3FFu] = v; }
+void Psx::ScratchWr16(u32 off, u16 v) {
+    const u32 o = off & 0x3FFu;
+    s_psxScratch[o] = (u8)(v & 0xFFu);
+    s_psxScratch[(o + 1u) & 0x3FFu] = (u8)(v >> 8);
+}
+void Psx::ScratchWr32(u32 off, u32 v) {
+    const u32 o = off & 0x3FCu;
+    s_psxScratch[o] = (u8)(v & 0xFFu);
+    s_psxScratch[o + 1u] = (u8)((v >> 8) & 0xFFu);
+    s_psxScratch[o + 2u] = (u8)((v >> 16) & 0xFFu);
+    s_psxScratch[o + 3u] = (u8)((v >> 24) & 0xFFu);
+}
+
+void Psx::SioResetState()
+{
+    std::memset(s_psxScratch, 0, sizeof(s_psxScratch));
+    s_sioMode = 0; s_sioCtrl = 0; s_sioBaud = 0x0088u;
+    s_sioDev = 0; s_mcCmd = 0; s_mcStep = 0; s_sioRx = 0xFFu; s_sioRxPending = false;
+}
+
+void Psx::MemCardClear()
+{
+    s_psxMcInit = false;
+    EnsurePsxMemCardFormatted();
+    s_psxMcDirty = false;
+    s_mcFlag = 0x08u;
+}
+bool Psx::MemCardDirty() { return s_psxMcDirty; }
+void Psx::MemCardClearDirty() { s_psxMcDirty = false; }
+void Psx::MemCardExport(std::vector<u8>& out)
+{
+    EnsurePsxMemCardFormatted();
+    out.assign(s_psxMc, s_psxMc + kPsxMemCardSize);
+}
+bool Psx::MemCardImport(const std::vector<u8>& in)
+{
+    if (in.empty()) return false;
+    EnsurePsxMemCardFormatted();
+    const size_t n = (in.size() < kPsxMemCardSize) ? in.size() : kPsxMemCardSize;
+    std::memcpy(s_psxMc, in.data(), n);
+    s_psxMcDirty = false;
+    s_mcFlag = 0x08u;
+    return true;
+}
+
+u8 Psx::SioDataRd()
+{
+    if (s_sioDev == 2 || s_sioRxPending) {
+        s_sioRxPending = false;
+        return s_sioRx;
+    }
+    switch (joyStep) {
+    case 0: joyStep++; return 0xFF;
+    case 1: joyStep++; return 0x41;                // 数字手柄 ID 低
+    case 2: joyStep++; return 0x5A;                // 数字手柄 ID 高
+    case 3: joyStep++; return (u8)(padLo & 0xFF);  // 按键低（低有效）
+    case 4: joyStep = 0; return (u8)(padHi & 0xFF);
+    default: joyStep = 0; return 0xFF;
+    }
+}
+
+void Psx::SioDataWr(u8 v)
+{
+    EnsurePsxMemCardFormatted();
+    if (s_sioDev == 0) {
+        if (v == 0x81u) {
+            s_sioDev = 2;
+            s_mcCmd = 0;
+            s_mcStep = 0;
+            s_sioRx = 0xFFu;
+            s_sioRxPending = true;
+            return;
+        }
+        // Standard controller address (0x01) or legacy direct sequence: preserve 5-byte pad read path
+        joyStep = 0;
+        s_sioDev = 0;
+        s_sioRxPending = false;
+        return;
+    }
+    if (s_sioDev == 2) {
+        // PS1 Memory Card protocol (address 0x81)
+        if (s_mcStep == 0) {
+            s_mcCmd = v;
+            s_mcStep = 1;
+            s_sioRx = s_mcFlag;
+            s_sioRxPending = true;
+            if (v != 0x52u && v != 0x57u && v != 0x53u) {
+                s_sioDev = 0;
+                s_sioRx = 0xFFu;
+            }
+            return;
+        }
+        if (s_mcCmd == 0x53u) {  // GetID
+            static const u8 kIdSeq[] = { 0x5Au, 0x5Du, 0x5Cu, 0x5Du, 0x04u, 0x00u, 0x00u, 0x80u };
+            const int idx = s_mcStep - 1;
+            if (idx >= 0 && idx < 8) {
+                s_sioRx = kIdSeq[idx];
+                s_mcStep++;
+                if (s_mcStep > 8) s_sioDev = 0;
+            } else {
+                s_sioRx = 0xFFu;
+                s_sioDev = 0;
+            }
+            s_sioRxPending = true;
+            return;
+        }
+        if (s_mcCmd == 0x52u) {  // Read 128-byte sector
+            if (s_mcStep == 1)      { s_sioRx = 0x5Au; }
+            else if (s_mcStep == 2) { s_sioRx = 0x5Du; }
+            else if (s_mcStep == 3) { s_mcMsb = v; s_sioRx = 0x00u; }
+            else if (s_mcStep == 4) { s_mcLsb = v; s_mcSector = (u16)(((u16)s_mcMsb << 8) | s_mcLsb); s_sioRx = 0x5Cu; }
+            else if (s_mcStep == 5) { s_sioRx = 0x5Du; }
+            else if (s_mcStep == 6) { s_sioRx = s_mcMsb; s_mcXor = (u8)(s_mcMsb ^ s_mcLsb); }
+            else if (s_mcStep == 7) { s_sioRx = s_mcLsb; }
+            else if (s_mcStep >= 8 && s_mcStep < 136) {
+                const int bIdx = s_mcStep - 8;
+                const u8 b = (s_mcSector < kPsxMcSectors) ? s_psxMc[(size_t)s_mcSector * 128u + (size_t)bIdx] : 0xFFu;
+                s_mcXor ^= b;
+                s_sioRx = b;
+            } else if (s_mcStep == 136) {
+                s_sioRx = s_mcXor;
+            } else {
+                s_sioRx = (s_mcSector < kPsxMcSectors) ? 0x47u : 0xFFu;
+                s_sioDev = 0;
+            }
+            s_mcStep++;
+            s_sioRxPending = true;
+            return;
+        }
+        if (s_mcCmd == 0x57u) {  // Write 128-byte sector
+            if (s_mcStep == 1)      { s_sioRx = 0x5Au; }
+            else if (s_mcStep == 2) { s_sioRx = 0x5Du; }
+            else if (s_mcStep == 3) { s_mcMsb = v; s_sioRx = 0x00u; }
+            else if (s_mcStep == 4) { s_mcLsb = v; s_mcSector = (u16)(((u16)s_mcMsb << 8) | s_mcLsb); s_mcXor = (u8)(s_mcMsb ^ s_mcLsb); s_sioRx = 0x00u; }
+            else if (s_mcStep >= 5 && s_mcStep < 133) {
+                const int bIdx = s_mcStep - 5;
+                s_mcBuf[bIdx] = v;
+                s_mcXor ^= v;
+                s_sioRx = 0x00u;
+            } else if (s_mcStep == 133) {
+                s_mcBuf[0] = s_mcBuf[0]; // checksum received in v
+                const bool chkOk = (v == s_mcXor);
+                if (chkOk && s_mcSector < kPsxMcSectors) {
+                    std::memcpy(&s_psxMc[(size_t)s_mcSector * 128u], s_mcBuf, 128u);
+                    s_psxMcDirty = true;
+                    s_mcFlag = 0x00u;
+                }
+                s_sioRx = 0x5Cu;
+                s_mcXor = chkOk ? 1u : 0u;
+            } else if (s_mcStep == 134) {
+                s_sioRx = 0x5Du;
+            } else {
+                s_sioRx = (s_mcSector >= kPsxMcSectors) ? 0xFFu : (s_mcXor ? 0x47u : 0x4Eu);
+                s_sioDev = 0;
+            }
+            s_mcStep++;
+            s_sioRxPending = true;
+            return;
+        }
+    }
+}
+
 u32 Psx::IoRd(u32 a)
 {
     // R1022: DMA 通道寄存器回读
@@ -393,9 +621,12 @@ u32 Psx::IoRd(u32 a)
         const u32 r = (a - 0x1F801100u) % 0x10;
         if (t < 3) { if (r == 0) return timers[t].counter; if (r == 4) return timers[t].mode; if (r == 8) return timers[t].target; }
     }
-    // R1053: SIO0 手柄
+    // SIO0 controller & memory card registers
     if (a == 0x1F801040u) return (u32)JoyDataRd();
-    if (a == 0x1F801044u) return 0x0005u;   // TX 就绪 + RX 非空
+    if (a == 0x1F801044u) return 0x0005u | (s_sioDev == 2 ? 0x0080u : 0u);  // TX ready + RX non-empty + ACK
+    if (a == 0x1F801048u) return (u32)s_sioMode;
+    if (a == 0x1F80104Au) return (u32)s_sioCtrl;
+    if (a == 0x1F80104Eu) return (u32)s_sioBaud;
     if (a >= 0x1F801800u && a < 0x1F801804u) return g_cd.RegRd(a - 0x1F801800u);   // R1031
     if (a == 0x1F801DAAu) return g_spu.cnt;      // R1027: SPUCNT
     if (a == 0x1F801DAEu) return g_spu.stat;     // SPUSTAT
@@ -455,7 +686,17 @@ void Psx::IoWr(u32 a, u32 v)
             if (r == 8) { timers[t].target = v; return; }
         }
     }
-    if (a == 0x1F801040u) { JoyDataWr((u8)(v & 0xFF)); return; }   // R1053
+    if (a == 0x1F801040u) { JoyDataWr((u8)(v & 0xFF)); return; }
+    if (a == 0x1F801048u) { s_sioMode = (u16)(v & 0xFFFFu); return; }
+    if (a == 0x1F80104Au) {
+        s_sioCtrl = (u16)(v & 0xFFFFu);
+        if ((s_sioCtrl & 0x0040u) || !(s_sioCtrl & 0x0002u)) {
+            // Reset or deselect JOYn: terminate current SIO0 packet cleanly
+            s_sioDev = 0; s_mcStep = 0; s_mcCmd = 0; s_sioRxPending = false; joyStep = 0;
+        }
+        return;
+    }
+    if (a == 0x1F80104Eu) { s_sioBaud = (u16)(v & 0xFFFFu); return; }
     if (a >= 0x1F801800u && a < 0x1F801804u) { g_cd.RegWr(a - 0x1F801800u, (u8)(v & 0xFF)); return; }   // R1031: CD-ROM
     // R1113: SPU 传输寄存器 —— 客机把 ADPCM 数据搬进声音 RAM 的正规路径
     //   0x1F801DA6 = 传输地址（以 8 字节为单位）

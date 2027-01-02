@@ -43,14 +43,7 @@ public:
     std::vector<u8> rom;             // 卡带 ROM（64KB bank 粒度）
     u8  ram[0x10000] = {};           // 段 0：64KB 内部 RAM（含图块/调色板约定区）
     u8  sram[0x40000] = {};          // 段 1 窗（$C1 选 64KB bank；上限 256KB 常见，留 512KB 保险）→ 保守 0x40000
-    // R827: SRAM 落盘（256KB，路径为窄字符）
-    bool WscSaveSram(const std::string& p) {
-        FILE* f = std::fopen(p.c_str(), "wb");
-        if (!f) return false;
-        const size_t n = std::fwrite(sram, 1, sizeof(sram), f);
-        std::fclose(f);
-        return n == sizeof(sram);
-    }
+    bool WscSaveSram(const std::string& p);
     // R833: 由 ROM 路径推导存档路径（换扩展名为 .sav）
     static std::string WscSramPathFor(const std::string& romPath) {
         const size_t dot = romPath.find_last_of('.');
@@ -60,13 +53,7 @@ public:
     }
     bool WscAutoLoadSram(const std::string& romPath) { return WscLoadSram(WscSramPathFor(romPath)); }
     bool WscSaveSramFor(const std::string& romPath) { return WscSaveSram(WscSramPathFor(romPath)); }
-    bool WscLoadSram(const std::string& p) {
-        FILE* f = std::fopen(p.c_str(), "rb");
-        if (!f) return false;
-        const size_t n = std::fread(sram, 1, sizeof(sram), f);
-        std::fclose(f);
-        return n == sizeof(sram);
-    }
+    bool WscLoadSram(const std::string& p);
     u16 fbWsc[224 * 144] = {};       // 帧缓冲（RGB565）
     // ★ R1353：横竖屏。$60 bit0 = 0 → 224×144 横屏；= 1 → 144×224 竖屏。
     //   fbWsc 保持 224×144 大小（竖屏时只用左上 144×224 的区域，转置写入）。

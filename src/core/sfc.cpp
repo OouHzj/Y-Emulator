@@ -185,8 +185,8 @@ bool SFC::LoadROM(const std::string& path, std::string& err)
         for (int i = 20; i >= 0 && t[i] == ' '; i--) t[i] = 0;
         title = t;
         if (title.empty()) title = hiRom ? "SFC HiROM" : "SFC LoROM";
-        int sr = rom[h + 0x17] & 0x0F;
-        sramSize = (sr == 0) ? 0x800 : (1 << sr) * 1024;
+        int sr = rom[h + 0x18] & 0x0F;
+        sramSize = (sr == 0) ? 0 : (1 << sr) * 1024;
         if (sramSize > (int)sizeof(sram)) sramSize = sizeof(sram);
     } else {
         title = "SFC";
@@ -354,7 +354,7 @@ void SFC::Reset(bool preserveSram)
     vmain = 0; vramAddr = 0; vramLatch = 0; vramReadBuf = 0; vramReadPending = false;
     cgAddr = 0; cgLatch = 0; cgLatchHi = false;
     oamAddr = 0; oamLatch = 0; oamLatchHi = false;
-    tm = ts = tmw = tsw = 0; cgwsel = cgadsub = coldata = 0; setini = 0;
+    tm = ts = tmw = tsw = 0; cgwsel = cgadsub = coldata = 0; fixedColor = 0; setini = 0;
     m7sel = 0; m7a = m7b = m7c = m7d = 0; m7x = m7y = m7hofs = m7vofs = 0; m7latch = 0;
     memset(window, 0, sizeof(window)); wbglog = wobjlog = 0;
     stat77 = stat78 = 0; wramPort = 0; memsel = 0; hCount = vCount = 0;
@@ -395,11 +395,12 @@ u8 SFC::Rd(u32 a)
             u32 o = (((u32)(bank & 0x7F) << 15) | (u32)(off & 0x7FFF)) % (u32)rom.size();
             return rom[o];
         }
-        // LoROM SRAM：70-7D / F0-FF:0000-7FFF
+        // LoROM SRAM：70-7D / F0-FF:0000-7FFF（按实际 sramSize 镜像）
         if ((bank >= 0x70 && bank <= 0x7D) || bank >= 0xF0) {
             if (off < 0x8000) {
-                u32 o = (u32)((bank & 0x0F) << 15) | off;
-                return o < (u32)sramSize ? sram[o] : 0;
+                if (sramSize <= 0) return 0;
+                u32 o = ((u32)((bank & 0x0F) << 15) | off) % (u32)sramSize;
+                return sram[o];
             }
             if (rom.empty()) return 0;
             u32 o = (((u32)(bank & 0x7F) << 15) | (u32)(off & 0x7FFF)) % (u32)rom.size();
@@ -418,8 +419,9 @@ u8 SFC::Rd(u32 a)
         if (off < 0x2000) return wram[off];
         if (off < 0x6000) return IoRd(off);
         if (off < 0x8000) {                                   // HiROM SRAM 30-3F/B0-BF:6000-7FFF
-            u32 o = (u32)((bank & 0x0F) << 13) | (off & 0x1FFF);
-            return o < (u32)sramSize ? sram[o] : 0;
+            if (sramSize <= 0) return 0;
+            u32 o = ((u32)((bank & 0x0F) << 13) | (off & 0x1FFF)) % (u32)sramSize;
+            return sram[o];
         }
         if (rom.empty()) return 0;
         u32 o = ((u32)(bank & 0x3F) << 16) | off;
@@ -455,8 +457,10 @@ void SFC::Wr(u32 a, u8 v)
             return;
         }
         if (((bank >= 0x70 && bank <= 0x7D) || bank >= 0xF0) && off < 0x8000) {
-            u32 o = (u32)((bank & 0x0F) << 15) | off;
-            if (o < (u32)sramSize) sram[o] = v;
+            if (sramSize > 0) {
+                u32 o = ((u32)((bank & 0x0F) << 15) | off) % (u32)sramSize;
+                sram[o] = v;
+            }
             return;
         }
         return;
@@ -465,8 +469,10 @@ void SFC::Wr(u32 a, u8 v)
         if (off < 0x2000) { wram[off] = v; return; }
         if (off < 0x6000) { IoWr(off, v); return; }
         if (off < 0x8000) {
-            u32 o = (u32)((bank & 0x0F) << 13) | (off & 0x1FFF);
-            if (o < (u32)sramSize) sram[o] = v;
+            if (sramSize > 0) {
+                u32 o = ((u32)((bank & 0x0F) << 13) | (off & 0x1FFF)) % (u32)sramSize;
+                sram[o] = v;
+            }
         }
     }
 }
@@ -631,13 +637,14 @@ void SFC::PpuWrite(u16 off, u8 v)
     switch (off) {
     case 0x00: inidisp = v; break;
     case 0x01: obsel = v; break;
-    case 0x02: oamAddr = (u16)((oamAddr & 0x100) | v); break;
-    case 0x03: oamAddr = (u16)((oamAddr & 0x0FF) | ((v & 1) << 8)); break;
-    case 0x04:
-        oam[oamAddr & 0x21F] = v;
-        oamAddr = (u16)((oamAddr + 1) & 0x3FF);
-        if (oamAddr >= 0x220) oamAddr = (u16)(0x200 | (oamAddr & 0x1F));
+    case 0x02: oamAddr = (u16)((oamAddr & 0x200u) | ((u16)v << 1)); break;
+    case 0x03: oamAddr = (u16)((oamAddr & 0x1FEu) | ((u16)(v & 1u) << 9)); break;
+    case 0x04: {
+        const u16 idx = (oamAddr < 0x200u) ? oamAddr : (u16)(0x200u | (oamAddr & 0x1Fu));
+        oam[idx] = v;
+        oamAddr = (u16)((oamAddr + 1u) & 0x3FFu);
         break;
+    }
     case 0x05: bgmode = v; break;
     case 0x06: mosaic = v; break;
     case 0x07: case 0x08: case 0x09: case 0x0A: bgsc[off - 0x07] = v; break;
@@ -692,7 +699,14 @@ void SFC::PpuWrite(u16 off, u8 v)
     case 0x2F: tsw = v; break;
     case 0x30: cgwsel = v; break;
     case 0x31: cgadsub = v; break;
-    case 0x32: coldata = v; break;
+    case 0x32: {
+        coldata = v;
+        const u16 val = (u16)(v & 0x1Fu);
+        if (v & 0x20u) fixedColor = (u16)((fixedColor & ~0x001Fu) | val);
+        if (v & 0x40u) fixedColor = (u16)((fixedColor & ~0x03E0u) | (val << 5));
+        if (v & 0x80u) fixedColor = (u16)((fixedColor & ~0x7C00u) | (val << 10));
+        break;
+    }
     case 0x33: setini = v; break;
     default: break;
     }
@@ -702,9 +716,9 @@ u8 SFC::PpuRead(u16 off)
 {
     switch (off) {
     case 0x38: {
-        u8 v = oam[oamAddr & 0x21F];
-        oamAddr = (u16)((oamAddr + 1) & 0x3FF);
-        if (oamAddr >= 0x220) oamAddr = (u16)(0x200 | (oamAddr & 0x1F));
+        const u16 idx = (oamAddr < 0x200u) ? oamAddr : (u16)(0x200u | (oamAddr & 0x1Fu));
+        u8 v = oam[idx];
+        oamAddr = (u16)((oamAddr + 1u) & 0x3FFu);
         return v;
     }
     case 0x39: {
@@ -781,6 +795,7 @@ void SFC::HdmaReset()
         dma[ch].a2a = dma[ch].a1t;
         dma[ch].ntrl = 0;
         dma[ch].repeat = false;
+        dma[ch].terminated = false;
     }
 }
 
@@ -792,6 +807,7 @@ void SFC::HdmaLine()
     for (int ch = 0; ch < 8; ch++) {
         if (!(hdmaen & (1 << ch))) continue;
         DmaCh& d = dma[ch];
+        if (d.terminated) continue;
         const bool ind = (d.dmap & 0x40) != 0;
 
         bool doXfer = d.repeat;
@@ -800,12 +816,10 @@ void SFC::HdmaLine()
             u8 ctl = Rd(tbl);
             if (__builtin_expect(trace && ch == 0, 0)) LOGI("SFC hdma trace: ch=%d tbl=%06X ctl=%02X", ch, tbl, ctl);   // R923
             d.a2a = (u16)(d.a2a + 1);
-            if (!ctl) { hdmaen &= (u8)~(1 << ch); continue; }
+            if (!ctl) { d.terminated = true; continue; }      // 本帧终止，不破坏 $420C (hdmaen)
             d.repeat = (ctl & 0x80) != 0;
-            // R1863: 非重复模式 (bit7=0) 同样按 ctl&0x7F 保持多行（仅首行传输一次，随后静默倒数），
-            // 修复真机 HDMA 窗口/亮度表（如 JetPilotRising）被误压为 1 行导致下半屏黑屏。
             d.ntrl = (u8)(ctl & 0x7F);
-            if (d.repeat && d.ntrl == 0) { hdmaen &= (u8)~(1 << ch); continue; }
+            if (d.repeat && d.ntrl == 0) d.ntrl = 128;        // 0x80 = 128 行重复模式
             if (d.ntrl == 0) d.ntrl = 1;
             if (ind) {                                        // 间接：表里跟 2 字节地址
                 u16 lo = Rd(((u32)d.a1b << 16) | d.a2a);
@@ -1569,18 +1583,22 @@ void SFC::RenderLine(int y)
     Spr lspr[128]; int nspr = 0;
     if ((tm | ts) & 0x10) {
         int szsel = (obsel >> 5) & 7;
-        static const int smallS[8] = {8,8,8,16,16,32,16,16};
-        static const int largeS[8] = {16,32,64,32,64,64,32,32};
-        int sw = smallS[szsel], lw = largeS[szsel];
+        static const int smallW[8] = {8, 8, 8, 16, 16, 32, 16, 16};
+        static const int smallH[8] = {8, 8, 8, 16, 16, 32, 32, 32};
+        static const int largeW[8] = {16, 32, 64, 32, 64, 64, 32, 32};
+        static const int largeH[8] = {16, 32, 64, 32, 64, 64, 64, 32};
+        int sw = smallW[szsel], sh = smallH[szsel], lw = largeW[szsel], lh = largeH[szsel];
         for (int i = 0; i < 128; i++) {
             u8 b0 = oam[i * 4], b1 = oam[i * 4 + 1], b2 = oam[i * 4 + 2], b3 = oam[i * 4 + 3];
             u8 hi = oam[0x200 + (i >> 2)];
             bool large = (hi >> ((i & 3) * 2 + 1)) & 1;
             int sx = b0 | (((hi >> ((i & 3) * 2)) & 1) << 8);
+            if (sx >= 256) sx -= 512;
             int sy = b1;
             int w = large ? lw : sw;
-            int h = w;
-            if (y < sy || y >= sy + h) continue;
+            int h = large ? lh : sh;
+            int dy = (y - sy) & 0xFF;
+            if (dy >= h) continue;
             Spr& s = lspr[nspr++];
             s.x = sx; s.y = sy; s.w = w; s.h = h;
             s.tile = b2 | ((b3 & 1) << 8);
@@ -1697,7 +1715,14 @@ void SFC::RenderLine(int y)
                 const u16 entry = vram[mapAddr & 0x7FFF];
                 int tile = (bpp[bg] == 8) ? (entry & 0x1FF) : (entry & 0x3FF);
                 pal = (entry >> 10) & 7;
-                prio = baseP[bg] + ((entry & 0x2000) ? 1 : 0);
+                const bool hiP = (entry & 0x2000) != 0;
+                if (mode == 1) {
+                    if (bg == 0)      prio = hiP ? 9 : 6;
+                    else if (bg == 1) prio = hiP ? 8 : 5;
+                    else              prio = hiP ? ((bgmode & 8) ? 11 : 3) : 1;
+                } else {
+                    prio = baseP[bg] + (hiP ? 1 : 0);
+                }
                 int px, py;
                 if (bigTile) {
                     int bx = lx & 15, by = ly & 15;
@@ -1741,15 +1766,17 @@ void SFC::RenderLine(int y)
             if (prio > bestP) { bestP = prio; layer = bg; cidx = cio; }
         }
 
-        // ---- 精灵 ----
+        // ---- 精灵（真机按 OAM 下标先后取首个非透明像素，再与 BG 比 prio）----
         if (nspr > 0 && (mask & 0x10) && !(((tmwsel >> 4) & 1) && winInside(x, 4))) {
             for (int i = 0; i < nspr; i++) {
                 const Spr& s = lspr[i];
                 if (x < s.x || x >= s.x + s.w) continue;
-                int tx = x - s.x, ty = y - s.y;
+                int tx = x - s.x, ty = (y - s.y) & 0xFF;
                 if (s.attr & 0x40) tx = s.w - 1 - tx;
                 if (s.attr & 0x80) ty = s.h - 1 - ty;
-                const int tile = s.tile + (tx >> 3) + ((ty >> 3) << 4);
+                const int tile = (s.tile & 0x100)
+                               | ((((s.tile >> 4) + (ty >> 3)) & 0xF) << 4)
+                               | ((s.tile + (tx >> 3)) & 0xF);
                 const u32 tb = (tile >= 0x100) ? (sprBase + sprGap) : sprBase;
                 const int px = tx & 7, py = ty & 7;
                 const u16 w0 = vram[(tb + (u32)tile * 16 + (u32)py) & 0x7FFF];
@@ -1759,6 +1786,7 @@ void SFC::RenderLine(int y)
                               | (int)(((w1 >> bit) & 1) << 2) | (int)(((w1 >> (8 + bit)) & 1) << 3);
                 if (!pix) continue;
                 if (s.prio >= bestP) { bestP = s.prio; layer = 4; cidx = 128 + s.pal * 16 + pix; }
+                break;
             }
         }
         if (__builtin_expect(trace && y == 16 && x == 23, 0)) LOGI("SFC comp trace: layer=%d cidx=%d bestP=%d nspr=%d mask=%02X", layer, cidx, bestP, nspr, mask);   // R913
@@ -1865,6 +1893,7 @@ void SFC::RunFrame()
     frameStart = cyc;
     curLine = 0;
     inVblank = false;
+    HdmaReset();
     // R1856: APU 逐行同步推进（22727/262 ≈ 87 SPC 周期/行），避免主 CPU 在帧内延时等待或发完跳执行命令后 APU 整帧冻结
     if (apuTargetCyc < apu.cyc) apuTargetCyc = apu.cyc;
     const u64 apuFrameBase = apuTargetCyc;
@@ -1898,11 +1927,6 @@ void SFC::RunFrame()
                 if (nmitimen & 0x80) nmiPending = true;
                 joy1 = padState;
                 joy2 = padState2;
-                if (nmitimen & 0x20) {
-                    irqFlag = true;
-                    irqPending = true;
-                }
-                HdmaReset();
             }
         }
         if (__builtin_expect(cyc >= nextApuCyc, 0)) {
@@ -1941,8 +1965,6 @@ void SFC::RunFrame()
             if (nmitimen & 0x80) nmiPending = true;
             joy1 = padState;
             joy2 = padState2;
-            if (nmitimen & 0x20) { irqFlag = true; irqPending = true; }
-            HdmaReset();
         }
     }
 

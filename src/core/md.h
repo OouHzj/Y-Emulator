@@ -62,13 +62,7 @@ public:
     int  MdMixSample() { return Ym6Output() + (fmUse4op ? FmSample4() : FmSample()); }
     // ★ R717：SRAM 存档（8KB，路径为 ASCII/UTF-8 窄字符）
     u8   sram[0x2000] = {};
-    bool MdSaveSram(const std::string& p) {
-        FILE* f = std::fopen(p.c_str(), "wb");
-        if (!f) return false;
-        const size_t n = std::fwrite(sram, 1, sizeof(sram), f);
-        std::fclose(f);
-        return n == sizeof(sram);
-    }
+    bool MdSaveSram(const std::string& p);
     // R718: derive save path from rom path
     static std::string MdSramPathFor(const std::string& romPath) {
         const size_t dot = romPath.find_last_of('.');
@@ -86,13 +80,7 @@ public:
     }
     bool MdSramSeal() { const u16 c = MdSramCrc(); sram[0x1FFE] = (u8)(c & 0xFF); sram[0x1FFF] = (u8)(c >> 8); return true; }
     bool MdSramVerify() const { const u16 c = MdSramCrc(); return sram[0x1FFE] == (u8)(c & 0xFF) && sram[0x1FFF] == (u8)(c >> 8); }
-    bool MdLoadSram(const std::string& p) {
-        FILE* f = std::fopen(p.c_str(), "rb");
-        if (!f) return false;
-        const size_t n = std::fread(sram, 1, sizeof(sram), f);
-        std::fclose(f);
-        return n == sizeof(sram);
-    }   // ★ R677：DAC + FM
+    bool MdLoadSram(const std::string& p);
     // ★ R672：每帧 PCM 缓冲（由 MdMixSample 填充，目前为常量/静音两态）
     std::vector<s16> mdPcm;
     u64  mdPcmSamples = 0;          // ★ R673：累计输出样本数（可观测）

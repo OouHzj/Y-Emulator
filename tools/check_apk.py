@@ -20,16 +20,59 @@
 """
 import io
 import os
+import shutil
 import subprocess
 import sys
+import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENV = r"D:\android-env"
-JDK = os.path.join(ENV, "jdk-17.0.2")
-BT = os.path.join(ENV, "sdk", "build-tools", "34.0.0")
-APKSIGNER = os.path.join(BT, "apksigner.bat")
-AAPT2 = os.path.join(BT, "aapt2.exe")
-ZIPALIGN = os.path.join(BT, "zipalign.exe")
+
+
+def _detect_sdk():
+    for var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        val = os.environ.get(var, "").strip()
+        if val and os.path.isdir(val):
+            return val
+    win_sdk = os.path.join(ENV, "sdk")
+    if os.path.isdir(win_sdk):
+        return win_sdk
+    return ""
+
+
+def _detect_build_tools(sdk_root):
+    bt_dir = os.path.join(sdk_root, "build-tools") if sdk_root else ""
+    if bt_dir and os.path.isdir(bt_dir):
+        preferred = os.path.join(bt_dir, "34.0.0")
+        if os.path.isdir(preferred):
+            return preferred
+        vers = sorted(
+            d for d in os.listdir(bt_dir)
+            if os.path.isdir(os.path.join(bt_dir, d))
+        )
+        if vers:
+            return os.path.join(bt_dir, vers[-1])
+    return ""
+
+
+def _tool_path(bt_dir, name):
+    if bt_dir:
+        exts = (".bat", ".exe", "") if os.name == "nt" else ("",)
+        for ext in exts:
+            cand = os.path.join(bt_dir, name + ext)
+            if os.path.isfile(cand):
+                return cand
+    return shutil.which(name) or name
+
+
+SDK = _detect_sdk()
+JDK = os.environ.get("JAVA_HOME", "") or (os.path.join(ENV, "jdk-17.0.2") if os.path.isdir(os.path.join(ENV, "jdk-17.0.2")) else "")
+BT = _detect_build_tools(SDK)
+APKSIGNER = _tool_path(BT, "apksigner")
+AAPT2 = _tool_path(BT, "aapt2")
+ZIPALIGN = _tool_path(BT, "zipalign")
+
+REQUIRED_ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
 
 APK_DIR = os.path.join(REPO, "dist")
 EXPECT_DN = "CN=ou.zz.hsh"
@@ -63,8 +106,9 @@ FORBIDDEN = [
 
 def _run(cmd, env_extra=None):
     env = dict(os.environ)
-    env["JAVA_HOME"] = JDK
-    env["PATH"] = os.path.join(JDK, "bin") + os.pathsep + env.get("PATH", "")
+    if JDK and os.path.isdir(JDK):
+        env["JAVA_HOME"] = JDK
+        env["PATH"] = os.path.join(JDK, "bin") + os.pathsep + env.get("PATH", "")
     if env_extra:
         env.update(env_extra)
     try:
@@ -87,17 +131,29 @@ def find_release_apk():
     return os.path.join(APK_DIR, cand[-1])
 
 
-def scan(apk=None):
+def scan(apk=None, debug_mode=False):
     apk = apk or find_release_apk()
     if not apk or not os.path.exists(apk):
-        return [u"找不到 release APK（先跑 python tools/build_android.py --release）"], {}
+        return [u"找不到 APK 文件（%s）" % (apk or "请先构建 Android APK")], {}
 
     problems = []
     facts = {"apk": os.path.basename(apk), "size": os.path.getsize(apk)}
 
-    # 1) 签名验证
-    # --print-certs 不带 --verbose 时不打印 Verifies，rc==0 即表示签名验证通过
-    rc, out = _run(["cmd.exe", "/c", APKSIGNER, "verify", "--print-certs", apk])
+    # 0) 校验 ZIP 结构与三架构原生库
+    try:
+        with zipfile.ZipFile(apk, "r") as zf:
+            names = set(zf.namelist())
+        found_abis = [abi for abi in REQUIRED_ABIS if f"lib/{abi}/libycore.so" in names]
+        facts["abis"] = found_abis
+        for abi in REQUIRED_ABIS:
+            if abi not in found_abis:
+                problems.append(u"缺少原生库 lib/%s/libycore.so" % abi)
+    except Exception as e:
+        problems.append(u"APK ZIP 结构无效：%s" % e)
+
+    # 1) 签名验证（debug 模式允许 Android Debug 签名，release 模式强制自签身份）
+    signer_cmd = (["cmd.exe", "/c", APKSIGNER] if os.name == "nt" and APKSIGNER.lower().endswith(".bat") else [APKSIGNER]) + ["verify", "--print-certs", apk]
+    rc, out = _run(signer_cmd)
     if rc != 0:
         problems.append(u"apksigner 验证失败（rc=%d）" % rc)
     dn = ""
@@ -108,13 +164,13 @@ def scan(apk=None):
     facts["dn"] = dn
     if not dn:
         problems.append(u"读不到签名者 DN")
-    else:
+    elif not debug_mode:
         if EXPECT_DN not in dn:
             problems.append(u"签名者不是我们的：%s（期望含 %s）" % (dn, EXPECT_DN))
         if "Android Debug" in dn:
             problems.append(u"这是 debug 签名（debug keystore 密码公开，等于没有身份）")
 
-    # 2) 清单
+    # 2) 清单与权限白名单
     rc2, out2 = _run([AAPT2, "dump", "badging", apk])
     if rc2 != 0:
         problems.append(u"aapt2 dump badging 失败")
@@ -132,7 +188,7 @@ def scan(apk=None):
         if ln.startswith("uses-permission:"):
             name = ln.split("name=")[1].strip().strip("'").split("'")[0]
             perms.append((name, ln))
-        if "debuggable" in ln:
+        if not debug_mode and "debuggable" in ln:
             problems.append(u"清单里出现 debuggable（可调试包不该分发）")
     facts["versionCode"] = ver_code
     facts["permissions"] = [p[0] for p in perms]
@@ -148,10 +204,11 @@ def scan(apk=None):
         elif name in NEEDS_MAXSDK and "maxSdkVersion='32'" not in ln:
             problems.append(u"%s 必须带 maxSdkVersion=32（可审核）" % name)
 
-    # 3) 对齐
-    rc3, out3 = _run([ZIPALIGN, "-c", "-v", "4", apk])
-    if rc3 != 0:
-        problems.append(u"zipalign 校验失败（未按 4 字节对齐）")
+    # 3) 对齐（release 强制）
+    if not debug_mode:
+        rc3, out3 = _run([ZIPALIGN, "-c", "-v", "4", apk])
+        if rc3 != 0:
+            problems.append(u"zipalign 校验失败（未按 4 字节对齐）")
 
     return problems, facts
 
@@ -180,10 +237,17 @@ def main():
         pass
     if "--selftest" in sys.argv:
         return selftest()
-    problems, facts = scan()
-    print(u"APK 卫生检查：问题 %d" % len(problems))
+    debug_mode = "--debug" in sys.argv
+    apk_arg = None
+    for arg in sys.argv[1:]:
+        if not arg.startswith("--"):
+            apk_arg = arg
+            break
+    problems, facts = scan(apk_arg, debug_mode=debug_mode)
+    print(u"APK 卫生检查（%s）：问题 %d" % (u"debug-CI" if debug_mode else u"release", len(problems)))
     if facts:
         print(u"  APK        : %s（%d 字节）" % (facts.get("apk"), facts.get("size", 0)))
+        print(u"  ABIs       : %s" % (u", ".join(facts.get("abis") or []) or u"（无）"))
         print(u"  签名者     : %s" % facts.get("dn"))
         print(u"  versionCode: %s" % facts.get("versionCode"))
         print(u"  权限       : %s" % (u", ".join(facts.get("permissions") or []) or u"（无）"))
@@ -191,7 +255,10 @@ def main():
         print(u"FAIL: " + p)
     if problems:
         return 1
-    print(u"OK: 自签身份、非 debug、权限最小、无 debuggable、对齐通过")
+    if debug_mode:
+        print(u"OK: Debug CI APK 通过（3 ABI 原生库齐全、权限最小、versionCode 正常）")
+    else:
+        print(u"OK: 自签身份、非 debug、权限最小、无 debuggable、对齐通过")
     return 0
 
 

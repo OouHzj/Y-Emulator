@@ -15,6 +15,7 @@ extern unsigned g_mdLastIrqSet;   // R769
 unsigned g_mdIrqAcks = 0;   // R756: CPU 实际取走 IRQ 的次数
 #include "md_m68k.h"   // R751: m68k_set_irq
 #include "md.h"
+#include "android_bridge.h"
 #include "m68k.h"
 #include <cstdio>
 #include <cstring>
@@ -504,6 +505,7 @@ bool MD::LoadROM(const std::string& path, std::string& err)
     fclose(f);
     if (rom.size() < 0x200) { err = "ROM 太小"; return false; }
     romPath = path;
+    memset(sram, 0, sizeof(sram));
     g_md = this;                                    // ★ 内存回调指针在复位前必须就绪
     snd.fm.owner = this;                            // ★ R1363: YM 分发需要知道宿主
     g_m68kAlt = nullptr;                            // ★ R578：MD 接管时清空 CPS1 钩子
@@ -511,8 +513,22 @@ bool MD::LoadROM(const std::string& path, std::string& err)
     memcpy(name, &rom[0x120], 48);
     LOGI("MD ROM: %s 大小=%zu 标题「%s」", path.c_str(), rom.size(), name);
     Reset();
-        { const bool _srm = MdAutoLoadSram(path);   // R722: load and report
+    { const bool _srm = MdAutoLoadSram(path);
       LOGI("MD SRAM: %s %s", _srm ? "loaded" : "not-found", MdSramPathFor(path).c_str()); }
+    return true;
+}
+
+bool MD::MdSaveSram(const std::string& p)
+{
+    return yandroid::WriteFixedBatteryFile(p, sram, sizeof(sram));
+}
+
+bool MD::MdLoadSram(const std::string& p)
+{
+    std::vector<uint8_t> bytes;
+    if (!yandroid::ReadBinaryFile(p, bytes, sizeof(sram) * 4u) || bytes.size() < sizeof(sram))
+        return false;
+    std::memcpy(sram, bytes.data(), sizeof(sram));
     return true;
 }
 

@@ -47,7 +47,8 @@
 核心特性：
 - 🎮 **多机种统一架构（18 个平台核 + J2ME）**：覆盖 NDS、GBA、GB/GBC、NES、SNES/SFC、MD、PS1、Saturn、N64、PCE、WSC、SMS、CPS1、CPS2、NeoGeo、MSX、ZX Spectrum、DOS 与 J2ME（MIDP）。绝大多数核心逻辑、音频 DSP 与双端外壳为本项目独立编写，同时在 68000 CPU、YM2151 音频与浮点支持中如实集成了成熟开源组件（见下方 [第三方开源组件清单](#-第三方开源组件与许可证)）。
 - 🎨 **NDS HD 2.0 外置 2K 显示层替换引擎**：支持 NDS 双屏 1×–6×（最高单屏 `1536×1152`）外置高清图集替换，覆盖 BG0–3（含 256 色扩展调色板）与 OAM 精灵、16K 高速分页图集（`atlas.txt`）、ROM 指纹严格隔离、帧内写代数缓存与全不透明 2K 块零冗余 2D 跳过，**绝不改写原始 ROM、原生 VRAM 与存档数据**。
-- 🖥️ **现代 Win64 桌面端**：基于原生 Win32 + GDI+ 实现暗色翡翠青游戏库，支持原路径多选导入（兼容中文与空格路径）、搜索、平台筛选、收藏与标签、只读 2K 图集探测、游戏内半透明悬浮顶栏（实时显示倍率与命中率）、XInput 手柄、倒带、即时存档、内置 Action Replay 金手指与内存搜索。
+- 🖥️ **现代 Win64 桌面端**：基于原生 Win32 + GDI+ 实现暗色翡翠青游戏库，支持原生文件/文件夹拖放与原路径多选导入（兼容中文与空格路径）、搜索、平台筛选、收藏与标签、只读 2K 图集探测、游戏内半透明悬浮顶栏（实时显示倍率与命中率）、全核心电池存档自动落盘、XInput 手柄、倒带、即时存档、NDS 吹麦/合盖/RTC 快捷键、内置 Action Replay 金手指与内存搜索。
+- 🐧 **跨平台 Linux / macOS SDL2 桌面端与 CLI**：支持完整 SDL2 窗口、48 kHz 音频、NDS 双屏布局与鼠标触控、手柄热插拔、压缩包自动解析、即时存档、倒带与 NDS HD 2.0；同时提供无头 `ycore-cli` 用于批量验证与截图。
 - 📱 **原生 Android 移动端**：36 模块纯 Java 界面 + JNI + OpenGL ES 硬件着色器（Sharp Bilinear / CRT / LCD / Vibrant）+ AAudio 低延迟音频、自适应虚拟手柄、自由双屏拖拽、零权限软件吹麦、离线金手指与 **2K 图集开局自动加载**。
 - 🧪 **可复现的干净克隆验证与边界安全测试**：提供基于 CMake / CTest 的跨平台构建与验证脚本 [`tools/ci_report.py`](tools/ci_report.py)，在干净克隆环境中即可独立复现编译、17 个内置开源夹具的确定性哈希、畸形 ROM/压缩包/存档/DOS 沙箱安全测试（`ycore-safety-test`）以及 Win64 14 项无 ROM 自检，明确区分通过、跳过与未实测项。
 - 🔒 **离线本地优先**：零遥测、零统计上报、不申请麦克风/定位/通讯录等无关权限，沙箱边界与限制详见 [`SECURITY.md`](SECURITY.md)。
@@ -177,12 +178,14 @@ flowchart TB
 | 套件 | 干净克隆可复现？ | CI 运行状态 | 验证内容 |
 | :--- | :---: | :---: | :--- |
 | `ycore-cli --selftest` | ✅ | Linux & Windows CI | 核心门面空载健壮性 |
-| [`ycore-safety-test`](tools/safety_test.cpp) | ✅ | Linux & Windows CI | **73 项**检查，覆盖畸形 ROM、压缩包与 DOS 沙箱、存档读写、跨游戏倒带隔离、双屏倍率切换与音频诊断 |
-| 17 核内置开源夹具确定性校验 | ✅ | Linux & Windows CI | 运行指定帧数，逐一比对 17 个内置样例的屏幕哈希 |
+| [`ycore-safety-test`](tools/safety_test.cpp) | ✅ | Linux / ASan+UBSan / Windows CI | **108 项**检查，覆盖畸形 ROM、压缩包与 DOS 沙箱、全核心电池存档隔离、PS1/GB/GBA/SFC/NDS 硬件回归、跨游戏倒带、双屏倍率切换与音频 DSP 边界 |
+| 17 核内置开源夹具确定性校验 | ✅ | Linux / ASan+UBSan / Windows CI | 运行指定帧数，逐一比对 17 个内置样例的屏幕哈希 |
+| Linux SDL2 桌面端构建 (`ycore-sdl`) | ✅ | Linux CI (`libsdl2-dev`) | 验证完整 SDL2 图形/音频/手柄前端在 Linux 下编译与启动 |
+| Android 3-ABI NDK 构建与 APK 卫生检查 | ✅ | Android CI (`ubuntu-latest`) | 编译 `arm64-v8a` / `armeabi-v7a` / `x86_64` 调试包，自动验证三架构 `.so` 与最小权限白名单 |
 | `hmds.exe --selfcheck` | ✅ (Windows) | Windows CI | **14 项无 ROM 自检（688 条断言）**，覆盖显示/统计/SFC/SPC700/音频/Class/JAR/JVM/N64/RMS/DOS/快捷键 |
 | `tools/nds_hd_check.py` | ✅ (Windows) | Windows CI | **6 项** NDS HD 2.0 像素对齐、图集一致与损坏回退验证 |
 | 外部 65816 / SPC700 CPU 向量语料 | ❌ 需自行下载外部语料 | 标注 `SKIPPED` | 仓库不随附第三方大体积 CPU 测试向量集 |
-| Android 真机帧时 & 商业 ROM 验证 | ❌ 需实体设备 / 合法个人 ROM | 标注 `NOT-RUN` | 仓库不含商业 ROM，且公共 CI 无实体手机 |
+| Android 实体真机帧时 & 商业 ROM 验证 | ❌ 需实体设备 / 合法个人 ROM | 标注 `NOT-RUN` | 仓库不含商业 ROM，且公共 CI 无实体手机 |
 
 > 可在 [GitHub Actions](https://github.com/OouHzj/Y-Emulator/actions/workflows/ci.yml) 查看每次提交的 Linux / Windows 测试报告。正式版的验证结果请以对应 [Release](https://github.com/OouHzj/Y-Emulator/releases) 随附的报告为准。
 

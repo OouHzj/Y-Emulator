@@ -128,10 +128,11 @@ void GbApu::ClockSweep()
     if (++s.sweepTimer >= s.sweepTime) {
         s.sweepTimer = 0;
         if (s.sweepShift) {
-            u16 delta = s.sweepShadow >> s.sweepShift;
-            u16 nn = s.sweepInc ? s.sweepShadow + delta : s.sweepShadow - delta;
-            if (nn > 2047) { s.on = false; return; }       // 溢出 ⇒ 关通道
-            if (s.sweepInc) { s.sweepShadow = nn; s.freq = nn; }   // 负向只改判据不改频率（pandocs）
+            const u16 delta = s.sweepShadow >> s.sweepShift;
+            const u16 nn = s.sweepInc ? (u16)(s.sweepShadow + delta)
+                                      : (delta <= s.sweepShadow ? (u16)(s.sweepShadow - delta) : 0u);
+            if (nn > 2047) { s.on = false; return; }
+            if (s.sweepTime > 0) { s.sweepShadow = nn; s.freq = nn; }
         }
     }
 }

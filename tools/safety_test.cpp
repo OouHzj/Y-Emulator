@@ -6,10 +6,15 @@
 #include "common.h"
 #include "core/android_bridge.h"
 #include "core/archive7z.h"
+#include "core/audio_dsp.h"
 #include "core/core_api.h"
+#include "core/core_registry.h"
 #include "core/dos.h"
 #include "core/engine.h"
 #include "core/nds.h"
+#include "core/nds_hw3d.h"
+#include "core/psx.h"
+#include "core/psx_spu.h"
 #include "core/rewind.h"
 #include "core/rms.h"
 #include "core/zipfile.h"
@@ -379,6 +384,502 @@ void CheckOnDemandAudio(const fs::path& tmpDir)
     Check("PSX audio diagnostic terminates", finishes("psx", psx));
 }
 
+void CheckBatteryResetAndIsolation(const fs::path& tmpDir)
+{
+    std::string err;
+
+    // GBA soft reset preserves backupMem; new ROM clears it
+    {
+        g_gba.backup = GBA::Backup::Sram;
+        g_gba.backupMem[0] = 0xA7;
+        g_gba.Reset();
+        Check("GBA soft reset preserves battery backup", g_gba.backupMem[0] == 0xA7);
+        const fs::path gbaRom = tmpDir / "clean.gba";
+        std::vector<uint8_t> rom(0x200, 0);
+        rom[0xB2] = 0x96;
+        WriteBytes(gbaRom, rom);
+        Check("GBA LoadROM clears previous cartridge backup",
+              g_gba.LoadROM(gbaRom.string(), err) && g_gba.backupMem[0] == 0x00);
+    }
+
+    // GB soft reset preserves eram
+    {
+        g_gb.eram[0] = 0xC3;
+        g_gb.Reset();
+        Check("GB soft reset preserves battery ERAM", g_gb.eram[0] == 0xC3);
+    }
+
+    // NES battery preservation across reset & UTF-8 atomic save/load
+    {
+        g_nes.hasBattery = true;
+        g_nes.prgRam[0] = 0x5A;
+        g_nes.prgRam[0x1FFF] = 0xE1;
+        g_nes.Reset();
+        Check("NES soft reset preserves battery PRG RAM",
+              g_nes.prgRam[0] == 0x5A && g_nes.prgRam[0x1FFF] == 0xE1);
+        const auto nesSav = (tmpDir / "nes_battery.sav").string();
+        Check("NES atomic SRAM save succeeds", g_nes.NesSaveSram(nesSav));
+        g_nes.prgRam[0] = 0; g_nes.prgRam[0x1FFF] = 0;
+        Check("NES SRAM load restores endpoints",
+              g_nes.NesLoadSram(nesSav) && g_nes.prgRam[0] == 0x5A && g_nes.prgRam[0x1FFF] == 0xE1);
+    }
+
+    // PCE & WSC cross-cartridge SRAM isolation + atomic roundtrip
+    {
+        g_pce.sram[0] = 0x99;
+        const auto pceRom = tmpDir / "blank.pce";
+        WriteBytes(pceRom, std::vector<uint8_t>(0x4000, 0xEA));
+        Check("PCE LoadROM clears previous SRAM",
+              g_pce.LoadROM(pceRom.string(), err) && g_pce.sram[0] == 0x00);
+        g_pce.sram[7] = 0x4D;
+        const auto pceSav = (tmpDir / "pce_test.sav").string();
+        Check("PCE atomic SRAM save/load roundtrip",
+              g_pce.PceSaveSram(pceSav) && ((g_pce.sram[7] = 0), g_pce.PceLoadSram(pceSav)) && g_pce.sram[7] == 0x4D);
+
+        g_wsc.sram[0] = 0x88;
+        const auto wscRom = tmpDir / "blank.wsc";
+        WriteBytes(wscRom, std::vector<uint8_t>(0x10000, 0x90));
+        Check("WSC LoadROM clears previous SRAM",
+              g_wsc.LoadROM(wscRom.string(), err) && g_wsc.sram[0] == 0x00);
+        g_wsc.sram[11] = 0x6B;
+        const auto wscSav = (tmpDir / "wsc_test.sav").string();
+        Check("WSC atomic SRAM save/load roundtrip",
+              g_wsc.WscSaveSram(wscSav) && ((g_wsc.sram[11] = 0), g_wsc.WscLoadSram(wscSav)) && g_wsc.sram[11] == 0x6B);
+    }
+}
+
+void CheckPsxHarvestMoonFixes()
+{
+    g_psx.Reset();
+    Psx::MemCardClear();
+
+    // 1. 1 KB Scratchpad isolation (0x1F800000..0x1F8003FF must NOT clobber RAM[0..0x3FF])
+    g_psx.Wr(0x80000000u, 0x11223344u);
+    g_psx.Wr(0x1F800000u, 0xAABBCCDDu);
+    Psx::ScratchWr8(0x10u, 0x5Au);
+    Check("PS1 Scratchpad isolated from Main RAM[0]",
+          g_psx.Rd(0x80000000u) == 0x11223344u &&
+          g_psx.Rd(0x1F800000u) == 0xAABBCCDDu &&
+          Psx::ScratchRd8(0x10u) == 0x5Au);
+
+    // 2. SIO0 Memory Card (0x81) Write + Read 128-byte sector + Battery Export/Import
+    auto xfer = [](uint8_t out) -> uint8_t {
+        g_psx.IoWr(0x1F801040u, out);
+        return (uint8_t)(g_psx.IoRd(0x1F801040u) & 0xFFu);
+    };
+    g_psx.IoWr(0x1F80104Au, 0x0002u);  // select slot 0
+    uint8_t rAddr = xfer(0x81u);
+    uint8_t rCmd  = xfer(0x57u);       // Write
+    uint8_t rId1  = xfer(0x00u);       // 0x5A
+    uint8_t rId2  = xfer(0x00u);       // 0x5D
+    (void)xfer(0x00u);                 // MSB = 0
+    (void)xfer(0x01u);                 // LSB = 1 (sector 1)
+    uint8_t chk = 0x00u ^ 0x01u;
+    for (int i = 0; i < 128; ++i) {
+        const uint8_t b = (uint8_t)((i * 3 + 0x21) & 0xFF);
+        chk ^= b;
+        (void)xfer(b);
+    }
+    uint8_t wAck1 = xfer(chk);         // 0x5C
+    uint8_t wAck2 = xfer(0x00u);       // 0x5D
+    uint8_t wEnd  = xfer(0x00u);       // 0x47 ('G')
+    g_psx.IoWr(0x1F80104Au, 0x0000u);  // deselect
+    Check("PS1 Memory Card SIO0 0x81 write sequence succeeds",
+          rAddr == 0xFFu && rCmd == 0x08u && rId1 == 0x5Au && rId2 == 0x5Du &&
+          wAck1 == 0x5Cu && wAck2 == 0x5Du && wEnd == 0x47u && Psx::MemCardDirty());
+
+    g_psx.IoWr(0x1F80104Au, 0x0002u);
+    (void)xfer(0x81u);
+    (void)xfer(0x52u);                 // Read
+    uint8_t rrId1 = xfer(0x00u);       // 0x5A
+    uint8_t rrId2 = xfer(0x00u);       // 0x5D
+    (void)xfer(0x00u);                 // MSB = 0
+    uint8_t rrAck1 = xfer(0x01u);      // LSB = 1 -> 0x5C
+    uint8_t rrAck2 = xfer(0x00u);      // 0x5D
+    uint8_t rrMsb  = xfer(0x00u);      // 0x00
+    uint8_t rrLsb  = xfer(0x00u);      // 0x01
+    bool readMatch = true;
+    uint8_t rChk = 0x01u;
+    for (int i = 0; i < 128; ++i) {
+        const uint8_t got = xfer(0x00u);
+        const uint8_t want = (uint8_t)((i * 3 + 0x21) & 0xFF);
+        if (got != want) readMatch = false;
+        rChk ^= got;
+    }
+    uint8_t gotChk = xfer(0x00u);
+    uint8_t rEnd   = xfer(0x00u);      // 0x47 ('G')
+    g_psx.IoWr(0x1F80104Au, 0x0000u);
+    Check("PS1 Memory Card SIO0 0x81 read matches written sector",
+          rrId1 == 0x5Au && rrId2 == 0x5Du && rrAck1 == 0x5Cu && rrAck2 == 0x5Du &&
+          rrMsb == 0x00u && rrLsb == 0x01u && readMatch && gotChk == rChk && rEnd == 0x47u);
+
+    std::vector<uint8_t> mcr;
+    Psx::MemCardExport(mcr);
+    const bool hdrOk = (mcr.size() == 131072u && mcr[0] == 'M' && mcr[1] == 'C' && mcr[128] == 0x21u);
+    Psx::MemCardClear();
+    const bool importOk = Psx::MemCardImport(mcr);
+    std::vector<uint8_t> mcr2;
+    Psx::MemCardExport(mcr2);
+    Check("PS1 Memory Card 128KB export/import roundtrip", hdrOk && importOk && mcr2 == mcr);
+
+    // 3. PS1 SPU KOFF (0x18C) triggers NoteOff instead of NoteOn
+    g_spu.Reset();
+    g_spu.voices[0].startAddr = 0x1000u;
+    g_spu.RegWr(0x188u, 0x0001u);      // KON voice 0
+    const bool konOn = g_spu.voices[0].on && g_spu.voices[0].envPhase == 0;
+    g_spu.RegWr(0x18Cu, 0x0001u);      // KOFF voice 0
+    const bool koffRel = (g_spu.voices[0].envPhase == 3);
+    Check("PS1 SPU KON activates voice and KOFF enters release phase", konOn && koffRel);
+}
+
+void CheckGbGbcHarvestMoonFixes()
+{
+    // 1. CGB OBJ VRAM Bank 1 + CGB BG-to-OAM priority
+    g_gb.rom.assign(0x8000u, 0x00u);
+    g_gb.rom[0x143] = 0x80u;  // CGB flag
+    g_gb.Reset();
+    g_gb.cgb = true;
+    g_gb.lcdc = 0x93u;        // LCD on, BG on, OBJ on, unsigned tile data 0x8000
+    // Set CGB BG pal 0 color 1 = red (0x001F), OBJ pal 0 color 1 = green (0x03E0)
+    g_gb.bgPalRam[0] = 0x00; g_gb.bgPalRam[1] = 0x00;
+    g_gb.bgPalRam[2] = 0x1F; g_gb.bgPalRam[3] = 0x00;
+    g_gb.obPalRam[0] = 0x00; g_gb.obPalRam[1] = 0x00;
+    g_gb.obPalRam[2] = 0xE0; g_gb.obPalRam[3] = 0x03;
+    // Put solid tile #1 in VRAM Bank 1 ONLY (Bank 0 tile #1 stays 0)
+    std::memset(g_gb.vram, 0, sizeof(g_gb.vram));
+    for (int r = 0; r < 8; ++r) { g_gb.vram[0x2010 + r * 2] = 0xFF; g_gb.vram[0x2010 + r * 2 + 1] = 0x00; }
+    // Place sprite 0 at (0,0) -> OAM (y=16, x=8), tile=1, attr=0x08 (VRAM Bank 1)
+    std::memset(g_gb.oam, 0, sizeof(g_gb.oam));
+    g_gb.oam[0] = 16; g_gb.oam[1] = 8; g_gb.oam[2] = 1; g_gb.oam[3] = 0x08;
+    g_gb.RenderLine(0);
+    const bool bank1Hit = (g_gb.fbC[0] == 0x03E0u);
+    // Now put non-zero BG tile #2 at (0,0) with CGB BG attr 0x80 (BG-to-OAM priority)
+    for (int r = 0; r < 8; ++r) { g_gb.vram[0x0020 + r * 2] = 0xFF; g_gb.vram[0x0020 + r * 2 + 1] = 0x00; }
+    g_gb.vram[0x1800] = 2;             // BG map tile #2
+    g_gb.vram[0x3800] = 0x80;          // CGB BG attr bit7 = BG priority over OAM
+    g_gb.RenderLine(0);
+    const bool bgPrioWins = (g_gb.fbC[0] == 0x001Fu);
+    Check("GBC OBJ VRAM Bank 1 and BG-to-OAM priority render accurately", bank1Hit && bgPrioWins);
+
+    // 2. CGB Per-HBlank HDMA + abort
+    g_gb.Reset();
+    g_gb.cgb = true;
+    g_gb.lcdc = 0x80u;
+    for (int i = 0; i < 32; ++i) g_gb.wram[i] = (uint8_t)(0x40 + i);
+    g_gb.Wr(0xFF51u, 0xC0u); g_gb.Wr(0xFF52u, 0x00u);   // src = 0xC000
+    g_gb.Wr(0xFF53u, 0x80u); g_gb.Wr(0xFF54u, 0x00u);   // dst = 0x8000
+    g_gb.Wr(0xFF55u, 0x81u);                             // HBlank HDMA, 2 blocks (32 bytes)
+    const bool armed = (g_gb.io[0x55] == 0x01u && g_gb.vram[0] == 0x00u);
+    g_gb.line = 0; g_gb.lineT = 0;
+    g_gb.TickTimer(300u);                                // cross HBlank on line 0 -> copies 16 bytes
+    const bool oneBlock = (g_gb.vram[0] == 0x40u && g_gb.vram[15] == 0x4Fu && g_gb.vram[16] == 0x00u && g_gb.io[0x55] == 0x00u);
+    g_gb.Wr(0xFF55u, 0x00u);                             // abort HDMA (bit7=0 while active)
+    const bool aborted = (g_gb.io[0x55] == 0x80u && g_gb.vram[16] == 0x00u);
+    Check("GBC HBlank HDMA copies 16B per HBlank and supports abort", armed && oneBlock && aborted);
+
+    // 3. MBC1 1MB+ ROM upper bank bits preserved across 0x2000 writes
+    g_gb.rom.assign(0x100000u, 0x00u); // 64 banks (1 MB)
+    g_gb.rom[0x147] = 0x03u;           // MBC1+RAM+BATTERY
+    g_gb.rom[0x148] = 0x05u;           // 1 MB
+    g_gb.rom[0x149] = 0x02u;           // 8 KB RAM
+    g_gb.rom[0x21u * 0x4000u] = 0x7Du;
+    g_gb.mbc = 1; g_gb.romBanks = 64; g_gb.ramBanks = 1;
+    g_gb.Reset();
+    g_gb.Wr(0x4000u, 0x01u);           // upper 2 bits = 1 -> +0x20
+    g_gb.Wr(0x2000u, 0x01u);           // lower 5 bits = 1 -> bank 0x21
+    Check("MBC1 preserves upper ROM bank bits on 0x2000 write", g_gb.Rd(0x4000u) == 0x7Du);
+
+    // 4. MBC3 RTC write + Halt + OOB read
+    g_gb.mbc = 3; g_gb.ramEnable = true;
+    g_gb.Wr(0x4000u, 0x08u);           // select RTC seconds
+    g_gb.Wr(0xA000u, 42u);             // write seconds = 42
+    g_gb.Wr(0x4000u, 0x0Cu);           // select RTC DH
+    g_gb.Wr(0xA000u, 0x40u);           // set Halt bit (bit 6)
+    g_gb.TickTimer(4194304u);          // 1 full second while halted
+    g_gb.Wr(0x6000u, 0x00u); g_gb.Wr(0x6000u, 0x01u);   // latch RTC
+    g_gb.Wr(0x4000u, 0x08u);
+    const uint8_t haltedSec = g_gb.Rd(0xA000u);
+    g_gb.Wr(0x4000u, 0x0Fu);           // OOB RTC register
+    const uint8_t oobRtc = g_gb.Rd(0xA000u);
+    Check("MBC3 RTC write, Halt freeze, and OOB read behave accurately", haltedSec == 42u && oobRtc == 0xFFu);
+
+    // 5. GB Ch1 upward/negative pitch sweep writes back frequency
+    g_gb.snd.Reset();
+    g_gb.snd.IoWr(g_gb, 0x26u, 0x80u); // NR52 APU on
+    g_gb.snd.IoWr(g_gb, 0x10u, 0x19u); // NR10: time=1, negate=1, shift=1
+    g_gb.snd.IoWr(g_gb, 0x12u, 0xF0u); // NR12: max vol
+    g_gb.snd.IoWr(g_gb, 0x13u, 0x00u); // NR13: freq lo = 0
+    g_gb.snd.IoWr(g_gb, 0x14u, 0x84u); // NR14: trigger, freq = 0x400
+    g_gb.snd.Tick(g_gb, 8192u * 4u);   // advance past frame seq step 2 (sweep clock)
+    Check("GB APU Ch1 negative sweep writes back new frequency", g_gb.snd.sq[0].freq == 0x200u);
+}
+
+void CheckGbaHarvestMoonFixes()
+{
+    g_gba.rom.assign(0x1000u, 0x00u);
+    g_gba.rom[0x03] = 0xEAu;           // real GBA ROM (non-HMDS)
+    g_gba.rom[0xB2] = 0x96u;
+    g_gba.Reset();
+
+    // 1. GBA Window priority (WIN0 > WIN1 > OBJWIN > WINOUT), OBJWIN affecting BG0, and X wrap
+    std::memset(g_gba.vram, 0, sizeof(g_gba.vram));
+    std::memset(g_gba.oam, 0, sizeof(g_gba.oam));
+    std::memset(g_gba.pal, 0, sizeof(g_gba.pal));
+    // Pal[1] = pure red (0x001F -> RGB565 0xF800), Pal[2] = pure green (0x03E0 -> RGB565 0x07E0)
+    g_gba.pal[2] = 0x1F; g_gba.pal[3] = 0x00;
+    g_gba.pal[4] = 0xE0; g_gba.pal[5] = 0x03;
+    // BG tile 1 = solid color 1, BG tile 2 = solid color 2
+    for (int i = 0; i < 32; ++i) { g_gba.vram[32 + i] = 0x11; g_gba.vram[64 + i] = 0x22; }
+    // BG0 map at screen block 1 (0x0800): tile 1; BG1 map at screen block 2 (0x1000): tile 2
+    for (int i = 0; i < 32 * 32; ++i) {
+        g_gba.vram[0x0800 + i * 2] = 1; g_gba.vram[0x0800 + i * 2 + 1] = 0;
+        g_gba.vram[0x1000 + i * 2] = 2; g_gba.vram[0x1000 + i * 2 + 1] = 0;
+    }
+    // OBJ tile 1 at 0x10020: solid non-zero (for OBJWIN at x=100..107, y=0..7)
+    for (int i = 0; i < 32; ++i) g_gba.vram[0x10020 + i] = 0x11;
+    // OAM 0: y=0, omode=2 (OBJWIN -> bits10..11 = 2 -> 0x0800), shape=0 (8x8), x=100, tile=1
+    g_gba.oam[0] = 0x00; g_gba.oam[1] = 0x08;
+    g_gba.oam[2] = 100;  g_gba.oam[3] = 0x00;
+    g_gba.oam[4] = 0x01; g_gba.oam[5] = 0x00;
+
+    g_gba.IoWrite(0x000, 0xF300u, 2);  // Mode 0, BG0+BG1+OBJ+WIN0+WIN1+OBJWIN
+    g_gba.IoWrite(0x008, 0x0100u, 2);  // BG0CNT: screen block 1, prio 0
+    g_gba.IoWrite(0x00A, 0x0201u, 2);  // BG1CNT: screen block 2, prio 1
+    g_gba.IoWrite(0x040, (20u << 8) | 60u, 2);  // WIN0H: [20, 60)
+    g_gba.IoWrite(0x044, (0u << 8) | 16u, 2);   // WIN0V: [0, 16)
+    g_gba.IoWrite(0x042, (10u << 8) | 80u, 2);  // WIN1H: [10, 80)
+    g_gba.IoWrite(0x046, (0u << 8) | 16u, 2);   // WIN1V: [0, 16)
+    // WININ: WIN0=BG0 only (0x01), WIN1=BG1 only (0x02)
+    g_gba.IoWrite(0x048, 0x0201u, 2);
+    // WINOUT: Outside=none (0x00), OBJWIN=BG0 only (0x01 << 8)
+    g_gba.IoWrite(0x04A, 0x0100u, 2);
+    g_gba.RenderLine(0);
+    const bool win0BeatsWin1 = (g_gba.fb[30] == 0xF800u && g_gba.fb[15] == 0x07E0u);
+    const bool objwinAffectsBg = (g_gba.fb[104] == 0xF800u && g_gba.fb[120] == 0x0000u);
+
+    // Wrapping WIN0H: X1=220, X2=20
+    g_gba.IoWrite(0x040, (220u << 8) | 20u, 2);
+    g_gba.IoWrite(0x000, 0x2300u, 2);  // Only WIN0 active
+    g_gba.RenderLine(0);
+    const bool winWrapOk = (g_gba.fb[10] == 0xF800u && g_gba.fb[230] == 0xF800u && g_gba.fb[120] == 0x0000u);
+    Check("GBA window priority (WIN0>WIN1>OBJWIN>OUT), OBJWIN on BG, and X wrap",
+          win0BeatsWin1 && objwinAffectsBg && winWrapOk);
+
+    // 2. GBA HBlank DMA triggers strictly on 160 visible lines (not 228)
+    g_gba.Reset();
+    g_gba.IoWrite(0x0B0, 0x02000000u, 4); // DMA0 SAD = EWRAM
+    g_gba.IoWrite(0x0B4, 0x03000000u, 4); // DMA0 DAD = IWRAM
+    g_gba.IoWrite(0x0B8, 1u, 2);          // count = 1
+    g_gba.IoWrite(0x0BA, 0xA200u, 2);     // ENABLE | START=HBlank(2) | REPEAT
+    const uint64_t dmaBefore = g_gba.dmaCount;
+    for (int ln = 0; ln < 228; ++ln) g_gba.LineEnd();
+    Check("GBA HBlank DMA fires exactly 160 times per frame (visible lines only)",
+          (g_gba.dmaCount - dmaBefore) == 160u);
+
+    // 3. GBA SWI 0x13 HuffUnComp non-root left-child tree offset
+    g_gba.Reset();
+    // 8-bit Huffman stream outputting 4 bytes: {0x41, 0x42, 0x41, 0x42}
+    // Header: type=0x28 (Huff 8-bit), decompressed len=4 -> 0x00000428
+    // Tree (tsz=3 -> (3+1)*2 = 8 bytes including size byte, keeping bitstream 4-byte aligned at +12):
+    //   tree[0] (root, cur=1): off=0, left=non-leaf (bit7=0), right=leaf (bit6=1) -> 0x40
+    //   tree[1] (nodePos=1, cur=2): off=0, left=leaf (bit7=1), right=leaf (bit6=1) -> 0xC0
+    //   tree[2] (root right leaf) = 0x99
+    //   tree[3] (tree[1] left leaf)  = 0x41  (bits 0,0)
+    //   tree[4] (tree[1] right leaf) = 0x42  (bits 0,1)
+    //   tree[5..6] = 0x00, 0x00 (4-byte alignment padding)
+    // Bitstream at +12: 00 01 00 01 ... -> 0x11000000
+    const uint8_t huff[] = {
+        0x28, 0x04, 0x00, 0x00,  // header
+        0x03,                    // tsz=3 -> (3+1)*2-1 = 7 tree bytes (+1 size byte = 8B aligned)
+        0x40, 0xC0, 0x99, 0x41, 0x42, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x11   // 32-bit LE bitstream 0x11000000
+    };
+    std::memcpy(g_gba.ewram, huff, sizeof(huff));
+    g_gba.cpu.r[0] = 0x02000000u;
+    g_gba.cpu.r[1] = 0x03000100u;
+    g_gba.SWI(0x13u);
+    Check("GBA SWI 0x13 HuffUnComp traverses non-root left child accurately",
+          g_gba.iwram[0x100] == 0x41u && g_gba.iwram[0x101] == 0x42u &&
+          g_gba.iwram[0x102] == 0x41u && g_gba.iwram[0x103] == 0x42u);
+
+    // 4. GBA FLASH single-byte 0xF0 exit ID mode
+    g_gba.backup = GBA::Backup::Flash64;
+    g_gba.backupMem[0] = 0xABu;
+    g_gba.flState = 0; g_gba.flIdMode = false;
+    g_gba.BackupWrite(0x5555u, 0xAAu);
+    g_gba.BackupWrite(0x2AAAu, 0x55u);
+    g_gba.BackupWrite(0x5555u, 0x90u);
+    const bool inId = (g_gba.BackupRead(0) == 0x32u && g_gba.BackupRead(1) == 0x1Bu);
+    g_gba.BackupWrite(0x0000u, 0xF0u); // single-byte exit ID mode
+    const bool exitedId = (!g_gba.flIdMode && g_gba.BackupRead(0) == 0xABu);
+    Check("GBA FLASH single-byte 0xF0 exits software ID mode", inId && exitedId);
+}
+
+void CheckSfcHarvestMoonFixes(const fs::path& tmpDir)
+{
+    std::string err;
+
+    // 1. SFC LoROM SRAM header offset +0x18 (8KB) & bus mirroring
+    {
+        const fs::path sfcRom = tmpDir / "hm_lorom.sfc";
+        std::vector<uint8_t> rom(0x8000u, 0x00u);
+        std::memcpy(rom.data() + 0x7FC0u, "HARVEST MOON TEST    ", 21);
+        rom[0x7FD5u] = 0x20u;          // LoROM
+        rom[0x7FD7u] = 0x0Bu;          // ROM size = 2MB (must NOT be used for SRAM!)
+        rom[0x7FD8u] = 0x03u;          // SRAM size = 8KB
+        rom[0x7FDCu] = 0x00u; rom[0x7FDDu] = 0x00u;
+        rom[0x7FDEu] = 0xFFu; rom[0x7FDFu] = 0xFFu;
+        rom[0x7FFCu] = 0x00u; rom[0x7FFDu] = 0x80u;
+        WriteBytes(sfcRom, rom);
+        Check("SFC LoadROM reads SRAM size from +0x18 (8KB, not ROM size +0x17)",
+              g_sfc.LoadROM(sfcRom.string(), err) && g_sfc.sramSize == 0x2000);
+        g_sfc.Wr(0x700005u, 0x7Eu);
+        Check("SFC LoROM SRAM mirrors cleanly across bank window", g_sfc.Rd(0x702005u) == 0x7Eu);
+    }
+
+    // 2. SFC OAM word addressing & full 544B access (fixing oamAddr & 0x21F)
+    g_sfc.Reset();
+    g_sfc.PpuWrite(0x02u, 0x10u);      // word addr 0x10 -> byte 0x20 (sprite #8)
+    g_sfc.PpuWrite(0x03u, 0x00u);
+    g_sfc.PpuWrite(0x04u, 0x11u);
+    g_sfc.PpuWrite(0x04u, 0x22u);
+    g_sfc.PpuWrite(0x02u, 0x00u);      // high table 0x200
+    g_sfc.PpuWrite(0x03u, 0x01u);
+    g_sfc.PpuWrite(0x04u, 0xAAu);
+    Check("SFC OAMADDL/H word addressing writes full 544B table without folding",
+          g_sfc.oam[0x20] == 0x11u && g_sfc.oam[0x21] == 0x22u && g_sfc.oam[0x200] == 0xAAu);
+
+    // 3. SFC COLDATA ($2132) updates fixedColor channels independently
+    g_sfc.PpuWrite(0x32u, 0x20u | 31u); // R=31
+    g_sfc.PpuWrite(0x32u, 0x40u | 15u); // G=15
+    g_sfc.PpuWrite(0x32u, 0x80u | 7u);  // B=7
+    Check("SFC COLDATA ($2132) updates fixedColor R/G/B channels",
+          g_sfc.fixedColor == (uint16_t)(31u | (15u << 5) | (7u << 10)));
+
+    // 4. SFC Mode 1 BGMODE.3 elevates ONLY BG3 high-priority tiles (not BG3 low-priority)
+    g_sfc.Reset();
+    g_sfc.inidisp = 0x0Fu;
+    g_sfc.bgmode = 0x09u;              // Mode 1 + BG3 priority boost (bit 3)
+    g_sfc.tm = 0x05u;                  // BG1 + BG3
+    g_sfc.bgsc[0] = 0x00u;             // BG1 map @ 0x0000
+    g_sfc.bgsc[2] = 0x04u;             // BG3 map @ 0x0400
+    g_sfc.bg12nba = 0x11u;             // BG1 tiles @ 0x1000
+    g_sfc.bg34nba = 0x22u;             // BG3 tiles @ 0x2000
+    g_sfc.cgram[1] = 0x001Fu;          // color 1 = red (RGB565 0xF800)
+    g_sfc.cgram[2] = 0x03E0u;          // color 2 = green (RGB565 0x07E0)
+    // BG1 4bpp tile 1 = solid color 1
+    for (int r = 0; r < 8; ++r) { g_sfc.vram[0x1000 + 16 + r] = 0x00FF; g_sfc.vram[0x1000 + 24 + r] = 0x0000; }
+    // BG3 2bpp tile 1 = solid color 2
+    for (int r = 0; r < 8; ++r) g_sfc.vram[0x2000 + 8 + r] = 0xFF00;
+    g_sfc.vram[0x0000] = 0x0001u;      // BG1 tile 1, low prio
+    g_sfc.vram[0x0400] = 0x0001u;      // BG3 tile 1, low prio
+    g_sfc.RenderLine(0);
+    const bool bg1BeatsBg3Lo = (g_sfc.fbSfc[0] == 0xF800u);
+    g_sfc.vram[0x0400] = 0x2001u;      // BG3 tile 1, high prio (bit 13)
+    g_sfc.RenderLine(0);
+    const bool bg3HiBeatsBg1 = (g_sfc.fbSfc[0] == 0x07E0u);
+    Check("SFC Mode 1 BGMODE.3 boosts only BG3 high-priority tiles", bg1BeatsBg3Lo && bg3HiBeatsBg1);
+
+    // 5. SFC HDMA termination preserves $420C (hdmaen) across frames
+    g_sfc.Reset();
+    g_sfc.wram[0x100] = 0x01; g_sfc.wram[0x101] = 0x0F; g_sfc.wram[0x102] = 0x00;
+    g_sfc.dma[0].dmap = 0x00; g_sfc.dma[0].bbad = 0x00;
+    g_sfc.dma[0].a1t = 0x0100; g_sfc.dma[0].a1b = 0x7E;
+    g_sfc.IoWr(0x420Cu, 0x01u);
+    g_sfc.HdmaLine();
+    g_sfc.HdmaLine();                  // hits ctl==0 terminator
+    Check("SFC HDMA terminator stops current frame without clearing $420C",
+          g_sfc.hdmaen == 0x01u && g_sfc.dma[0].terminated);
+}
+
+void CheckNdsHarvestMoonFixes()
+{
+    g_nds.Reset();
+    g_nds.save.assign(0x10000u, 0x55u);
+    g_nds.saveAddrBytesCfg = 3;
+    g_nds.save[0x10] = 0xABu;
+    g_nds.save[0x11] = 0xCDu;
+
+    // 1. NDS AUX SPI preserves last byte after clearing bit13(hold) & 0xDB erases only 256B page
+    auto auxXfer = [](uint16_t cnt, uint8_t out) -> uint8_t {
+        g_nds.WriteIO(0, 0x1A0u, cnt, 2);
+        g_nds.WriteIO(0, 0x1A2u, out, 1);
+        return (uint8_t)g_nds.ReadIO(0, 0x1A2u, 1);
+    };
+    (void)auxXfer(0xA000u, 0x03u);     // Read command (hold=1)
+    (void)auxXfer(0xA000u, 0x00u);     // addr hi
+    (void)auxXfer(0xA000u, 0x00u);     // addr mid
+    (void)auxXfer(0xA000u, 0x10u);     // addr lo
+    const uint8_t b0 = auxXfer(0xA000u, 0x00u);
+    const uint8_t b1 = auxXfer(0x8000u, 0x00u); // hold=0 BEFORE final byte -> must still return 0xCD!
+    Check("NDS AUX SPI preserves final byte when clearing hold bit13", b0 == 0xABu && b1 == 0xCDu);
+
+    // WREN (0x06) with hold=0, then 0xDB 256B Page Erase at 0x000100 (hold=0 on final addr byte)
+    (void)auxXfer(0x8000u, 0x06u);     // single-byte WREN
+    (void)auxXfer(0xA000u, 0xDBu);     // Page Erase
+    (void)auxXfer(0xA000u, 0x00u);
+    (void)auxXfer(0xA000u, 0x01u);
+    (void)auxXfer(0x8000u, 0x00u);     // final addr byte triggers 256B erase of 0x100..0x1FF
+    Check("NDS AUX SPI 0xDB erases only targeted 256B page (not entire chip)",
+          g_nds.save[0x000] == 0x55u && g_nds.save[0x100] == 0xFFu &&
+          g_nds.save[0x1FF] == 0xFFu && g_nds.save[0x200] == 0x55u);
+
+    // 2. NDS PMIC register read/write (for microphone amp enable/gain)
+    g_nds.SPIReset(1);
+    g_nds.WriteIO(1, 0x1C0u, 0x8800u, 2); // dev=0 (PMIC), enable, hold=1
+    g_nds.WriteIO(1, 0x1C2u, 0x02u, 1);   // write reg 2 (mic amp control)
+    g_nds.WriteIO(1, 0x1C0u, 0x8000u, 2); // hold=0 for last byte
+    g_nds.WriteIO(1, 0x1C2u, 0x01u, 1);   // amp ON
+    g_nds.WriteIO(1, 0x1C0u, 0x8800u, 2); // hold=1
+    g_nds.WriteIO(1, 0x1C2u, 0x82u, 1);   // read reg 2
+    g_nds.WriteIO(1, 0x1C0u, 0x8000u, 2); // hold=0
+    g_nds.WriteIO(1, 0x1C2u, 0x00u, 1);
+    const uint8_t pmicVal = (uint8_t)g_nds.ReadIO(1, 0x1C2u, 1);
+    Check("NDS PMIC internal registers support read/write", pmicVal == 0x01u);
+
+    // 3. NDS 3D CLRIMAGE_OFFSET (0x356) & Shadow Volume mask (polyMode=3, polyId=0) does not paint color
+    nds3d::Reset();
+    nds3d::WriteRenderReg(0x354u, 0x12347FFFu, 4); // 32-bit write to CLEAR_DEPTH + CLRIMAGE_OFFSET
+    const bool clrOfsOk = (nds3d::ReadRenderReg(0x354u, 2) == 0x7FFFu &&
+                           nds3d::ReadRenderReg(0x356u, 2) == 0x1234u);
+    nds3d::WriteRenderReg(0x060u, 0x0000u, 2);
+    nds3d::WriteRenderReg(0x350u, 0x001F0000u, 4); // opaque black clear color
+    nds3d::WriteGe(0x580u, (0u) | (0u << 8) | (255u << 16) | (191u << 24), 4); // VIEWPORT
+    // Draw shadow mask polygon (polyMode=3 -> bits4..5=3, polyId=0, alpha=31, both faces bits6..7)
+    nds3d::WriteGe(0x4A4u, 0x001F00F0u, 4);        // POLYGON_ATTR: polyMode=3, both faces, alpha=31, polyId=0
+    nds3d::WriteGe(0x480u, 0x001Fu, 4);            // COLOR = bright red (must NOT be drawn by mask!)
+    nds3d::WriteGe(0x500u, 0u, 4);                 // BEGIN_VTXS (triangles)
+    nds3d::WriteGe(0x48Cu, (uint32_t)(uint16_t)(-4096) | ((uint32_t)(uint16_t)(-4096) << 16), 4);
+    nds3d::WriteGe(0x48Cu, 0u, 4);
+    nds3d::WriteGe(0x48Cu, (uint32_t)(uint16_t)(4096)  | ((uint32_t)(uint16_t)(-4096) << 16), 4);
+    nds3d::WriteGe(0x48Cu, 0u, 4);
+    nds3d::WriteGe(0x48Cu, (uint32_t)(uint16_t)(0)     | ((uint32_t)(uint16_t)(4096)  << 16), 4);
+    nds3d::WriteGe(0x48Cu, 0u, 4);
+    nds3d::WriteGe(0x504u, 0u, 4);                 // END_VTXS
+    nds3d::WriteGe(0x540u, 0u, 4);                 // SWAP_BUFFERS
+    nds3d::OnVBlank(g_nds);
+    const bool shadowMaskClean = (nds3d::FrameColor()[96 * 256 + 128] == 0x0000u);
+    Check("NDS 3D CLRIMAGE_OFFSET read/write and Shadow Volume mask leaves color clean",
+          clrOfsOk && shadowMaskClean);
+}
+
+void CheckAudioDspEdgeCases()
+{
+    yaudio::AudioDsp dsp;
+    yaudio::AudioRing ring(256);
+    std::vector<int16_t> in(128 * 2, 12000);
+    std::vector<int16_t> out(512 * 2, 0);
+    bool ratesOk = true;
+    for (int rate : { 0, 8000, 32768, 44100, 48000, 96000 }) {
+        dsp.Configure(rate, 48000);
+        ring.Reset();
+        dsp.ProcessAndPush(in.data(), 128, ring, true);
+        const uint32_t pulled = dsp.PullForOutput(ring, out.data(), 256);
+        if (rate > 0 && pulled == 0) ratesOk = false;
+    }
+    Check("AudioDsp handles extreme and zero input rates safely", ratesOk);
+}
+
 }  // namespace
 
 int main()
@@ -542,6 +1043,15 @@ int main()
 
     // 7. On-demand mixers never return an empty queue.
     CheckOnDemandAudio(tmpDir);
+
+    // 8. All-core battery reset/isolation + multi-system hardware regressions + AudioDsp edge cases
+    CheckBatteryResetAndIsolation(tmpDir);
+    CheckPsxHarvestMoonFixes();
+    CheckGbGbcHarvestMoonFixes();
+    CheckGbaHarvestMoonFixes();
+    CheckSfcHarvestMoonFixes(tmpDir);
+    CheckNdsHarvestMoonFixes();
+    CheckAudioDspEdgeCases();
 
     fs::remove_all(tmpDir, ec);
     std::printf("ycore-safety-test: PASS %d / FAIL %d\n", g_pass, g_fail);

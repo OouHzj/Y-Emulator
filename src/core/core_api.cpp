@@ -1171,6 +1171,15 @@ int ScreenWidth() const override { return 320; }
     bool LoadState(const std::vector<u8>& in) override {
         return g_psx.LoadFullState(in);
     }
+    bool HasBatterySave() const override { return true; }
+    bool ExportBattery(std::vector<u8>& out) const override {
+        Psx::MemCardExport(out);
+        return !out.empty();
+    }
+    bool ImportBattery(const std::vector<u8>& in) override {
+        return Psx::MemCardImport(in);
+    }
+    void ClearBatteryDirty() override { Psx::MemCardClearDirty(); }
     double LastFrameMs() const override { return 1000.0 / 60.0; }
 };
 static PsxCore s_psx;

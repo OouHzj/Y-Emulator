@@ -1289,7 +1289,9 @@ void NDS::WriteIO(int cpu, u32 a, u32 v, int size)
         //   即固件 Flash / 触摸屏 / 电源管理）⇒ 存档芯片**从未收到任何字节**。本轮分开处理。
         case 0x1A0: {                                    // AUXSPICNT：bit15 使能、bit13 保持片选
             StoreN(base, reg, v, size);
-            SaveAuxSelect((int)(*(u16*)&base[0x1A0]));
+            const u16 cnt = *(u16*)&base[0x1A0];
+            // 仅在总线禁用(bit15=0)时复位；清 bit13(hold=0) 后需等最后一次 AUXSPIDATA 传输完成再释放片选
+            if (!(cnt & 0x8000)) SaveAuxSelect((int)cnt);
             return;
         }
         case 0x1A2: {                                    // AUXSPIDATA：每次写入 = 一次 8 位传输
@@ -1299,7 +1301,12 @@ void NDS::WriteIO(int cpu, u32 a, u32 v, int size)
                 u8 in = 0xFF;
                 SaveAuxTransfer((u8)v, &in);
                 base[0x1A2] = in;                        // 收到的字节从 AUXSPIDATA 读回
-                if (!(cnt & 0x2000)) SaveAuxSelect((int)cnt);   // bit13=0 ⇒ 本次为最后一字节 ⇒ 片选释放
+                if (!(cnt & 0x2000)) {                   // bit13=0 ⇒ 本次为最后一字节 ⇒ 传输完成后无条件释放片选
+                    saveHoldPrev = true;
+                    SaveAuxSelect((int)cnt);
+                } else {
+                    saveHoldPrev = true;
+                }
             } else saveXferDisabled++;                   // 未使能（bit15=0）：字节被丢弃
             return;
         }

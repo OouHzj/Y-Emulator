@@ -6,6 +6,7 @@
 //   SAX/SAY/SXY=22/42/02、ST0/1/2=03/13/23、SET=F4、65C02 (dp) 族与 JMP (abs,X)=7C）
 // ============================================================================
 #include "pce.h"
+#include "android_bridge.h"
 #include "core_api.h"   // ★ 第 145 轮：KEY_* 手柄位（与其它核共用一套掩码）
 
 // R1894: 真机 HuC6280 6 通道标准 PSG 扩展状态（按宿主指针隔离，零新增 class PCE 序列化字段）
@@ -974,10 +975,25 @@ bool PCE::LoadROM(const std::string& path, std::string& err)
     fclose(f);
     if (rom.size() < 0x200) { err = "ROM 太小"; return false; }
     romPath = path;
+    memset(sram, 0, sizeof(sram));
     title.assign((const char*)&rom[0x29], 52);   // PCE 卡带头标题 @0x29（52 字节）
     while (!title.empty() && (title.back() == 0 || title.back() == ' ')) title.pop_back();
     Reset();
-        { const bool _sav = PceAutoLoadSram(path);   // R847
+    { const bool _sav = PceAutoLoadSram(path);
       LOGI("PCE SRAM: %s %s", _sav ? "loaded" : "not-found", PceSramPathFor(path).c_str()); }
+    return true;
+}
+
+bool PCE::PceSaveSram(const std::string& p)
+{
+    return yandroid::WriteFixedBatteryFile(p, sram, sizeof(sram));
+}
+
+bool PCE::PceLoadSram(const std::string& p)
+{
+    std::vector<uint8_t> bytes;
+    if (!yandroid::ReadBinaryFile(p, bytes, sizeof(sram) * 4u) || bytes.size() < sizeof(sram))
+        return false;
+    std::memcpy(sram, bytes.data(), sizeof(sram));
     return true;
 }

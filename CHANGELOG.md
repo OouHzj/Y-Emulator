@@ -6,6 +6,30 @@
 
 ---
 
+## [1.4.0] — 开发中（主干分支 · 全核心电池存档保护 · 五机种硬件精度修复 · SDL2 完整桌面端 · 4 路 CI 与 Sanitizer 验证）
+
+### 五机种硬件级精度提升（面向《牧场物语》/《符文工房》等长线作品与同类商业游戏）
+- **PS1**：新增标准 128 KiB 记忆卡协议（SIO0 `0x81` 读/写/GetID + `.mcr` 电池存档导入导出）；独立隔离 1 KiB Scratchpad (`0x1F800000–0x1F8003FF`) 防止覆盖主存低地址；修复 SPU `KOFF (0x18C)` 误触发 `NoteOn` 导致的持续挂音问题。
+- **GB / GBC**：修复 CGB 精灵 VRAM Bank 1 寻址、BG-to-OAM 优先级位 (`attr bit7`)、OAM 下标优先规则与 DMG `LCDC.0=0` 清屏；将 CGB HDMA (`$FF51–$FF55`) 修正为逐 HBlank 传输 16 字节并支持中止；修复 MBC1 1MB+ ROM 切 bank 时丢失高两位与 Mode 0 映射；补全 MBC3 RTC 寄存器写入、Halt 暂停位、512 天溢出标志与越界保护；修复 APU 通道 1 负向扫频未写回频率寄存器的问题。
+- **GBA**：将窗口裁切修正为标准 GBATEK 优先级（`WIN0 > WIN1 > OBJWIN > WINOUT`）、调整 OBJWIN 扫描顺序使其正确作用于 BG0–3、支持 `X1 > X2` / `Y1 > Y2` 窗口回绕；修正 2D 8bpp 精灵行步距与 Tile 1023 边界、过滤禁用 OBJ Mode 3；补全 `DISPSTAT` HBlank 标志、写入 `BG2X/BG3X` 即时锁存、限制 HBlank DMA 仅在 0..159 可见扫描线触发；修复 `SWI 0x13 HuffUnComp` 非根左子树偏移与 FLASH 单字节 `0xF0` 退出 ID 模式。
+- **SNES / SFC**：修复 OAM 写/读掩码错误（消除 128 精灵被折叠到前 8 个的缺陷）与 `$2102/$2103` 字地址语义、精灵 9 位有符号 X / Y 环绕、按 OAM 下标优先顺序与多瓦片 16×16 网格回绕；实现 `$2132 COLDATA` 更新固定色（修复黄昏/夜晚/雨天色彩混合失效）；修正 Mode 1 `BGMODE.3` 优先级表（仅提升 BG3 高优先级瓦片）；修正 LoROM 头 SRAM 容量偏移（`+0x18`）与总线镜像；修复 HDMA 帧末终止清空 `$420C` 导致次帧失效与 `HdmaReset` 时机问题。
+- **NDS**：修复卡带 AUX SPI (`0x1A0/0x1A2`) 清除 `hold (bit13)` 时提前释放片选导致最后一字节丢失与单字节命令卡滞的问题；修正 ST Flash `0xDB` 为 256 字节页擦除（不再误清整片存档）并补充 `0x60/0xC7` 整片擦除；完善 64 KiB EEPROM（2 字节地址）识别与换卡重置；实现 PMIC 5 字节内部寄存器读写；修复硬件 3D 纹理矩阵 Mode 1 平移缺少 `<< 4`、实现 Shadow Volume (`polyMode == 3`) 模板阴影与半透明同 PolyID 防自混、修正 W-Buffer 下 `equalDepth` 容差并补全 Rear-Plane Clear Image (`DISP3DCNT bit14` + `0x356`)。
+
+### 全核心卡带电池存档与软复位保护
+- **GBA / GB / NES / MD / PCE / WSC / PS1**：软复位统一保留电池存档内容，切换新卡带时彻底清空旧 SRAM 防止串档；将 NES/MD/PCE/WSC 原始 `fopen` 落盘统一升级为跨平台 UTF-8 原子写入与边界读取。
+- **Win64 桌面端统一电池持久化**：自动加载、定时落盘、`F5` 手动写盘与退出安全落盘覆盖全部带电池核心（含 PS1 `.mcr`）。
+
+### 跨平台桌面端体验升级
+- **Linux / macOS 完整可玩 SDL2 桌面前端**（[`src/platform/sdl_main.cpp`](src/platform/sdl_main.cpp)）：接入 48 kHz `AudioDsp` + `AudioRing` 音频回调、NDS 双屏布局切换 (`F2`) 与鼠标触控映射、NDS HD 2.0 (`--hd-scale`/`--hd-dir`/`F3`)、吹麦 (`F6`) / 合盖 (`F9`)、`.zip/.7z/.cso/.chd/.m3u` 自动解包、电池存档自动读写、SDL2 手柄热插拔、多槽位即时存档 (`F5`/`F7`/`1–5`)、倒带 (`Backspace`)、快进 (`Tab`)、全屏 (`F11`) 与截图 (`F12`)。
+- **Win64 桌面端体验增强**：新增原生文件/文件夹拖放（`WM_DROPFILES`，支持中文路径与压缩包自动识别）；扩展游戏库格式识别（补齐 PS1/N64/SMS/MSX/ZX/DOS）；新增 NDS 外设快捷键（按住 `Ctrl+M` 吹麦、`Ctrl+L` 合盖、`Ctrl+T` 切换系统实时时钟）；修复 CLI `--rom` 加载 `.zip/.7z/.m3u` 丢弃核心识别的问题。
+
+### 内存安全与 4 路自动化 CI
+- [`CMakeLists.txt`](CMakeLists.txt) 新增 `-DYBUILD_SANITIZERS=ON`（AddressSanitizer + UndefinedBehaviorSanitizer）。
+- [`ycore-safety-test`](tools/safety_test.cpp) 扩展至 **108 项**自动化断言，全面覆盖上述全部硬件修复、跨核电池隔离与音频 DSP 边界。
+- [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 升级为 **4 路并发验证**：Linux CMake + 真 SDL2 编译、Linux ASan + UBSan 内存安全验证、Windows MinGW-w64 + 14 项无 ROM 自检 + NDS HD 校验、以及 Android 3-ABI NDK 构建与 APK 权限白名单校验。
+
+---
+
 ## [1.3.2] — 2026-12-30（存档保护 · 倒带提速 · NDS HD 双屏合成优化）
 
 > 🌱 [下载 Windows x64 绿色版与 Android 通用正式版](https://github.com/OouHzj/Y-Emulator/releases/tag/v1.3.2) · [查看完整改动](https://github.com/OouHzj/Y-Emulator/compare/v1.3.1...v1.3.2)

@@ -177,7 +177,7 @@ u32 GBA::IoRead(u32 off, int size)
     };
     switch (off & ~1u) {
         case 0x000: return ret16(dispcnt);
-        case 0x004: return ret16(dispstat);
+        case 0x004: return ret16((u16)(dispstat | (lineCyc >= 960u ? DS_HBLANK_FLAG : 0u)));
         case 0x006: return ret16((u16)line);
         case 0x130: return ret16(keyInput);
         case 0x132: return ret16(keyCnt);
@@ -340,6 +340,14 @@ void GBA::IoWrite(u32 off, u32 v, int size)
         if (size == 4) memcpy(&io[off & ~3u], &v, 4);
         else if (size == 2) { u16 h = (u16)v; memcpy(&io[off & ~1u], &h, 2); }
         else io[off] = (u8)v;
+        if ((off >= 0x28u && off < 0x30u) || (off >= 0x38u && off < 0x40u)) {
+            const int k = (off >= 0x38u) ? 1 : 0;
+            const u32 o = 0x28u + (u32)k * 0x10u;
+            const u32 rawX = (u32)io[o] | ((u32)io[o+1] << 8) | ((u32)io[o+2] << 16) | ((u32)io[o+3] << 24);
+            const u32 rawY = (u32)io[o+4] | ((u32)io[o+5] << 8) | ((u32)io[o+6] << 16) | ((u32)io[o+7] << 24);
+            affX[k] = (s32)(rawX << 4) >> 4;
+            affY[k] = (s32)(rawY << 4) >> 4;
+        }
     }
 }
 
@@ -521,6 +529,7 @@ static inline void GbaCaptureDisplayedAtVBlank(const GBA& g)
 
 void GBA::LineEnd()
 {
+    const int prevLine = line;
     line++;
     if (line >= kLinesTotal) { line = 0; frameDone = true; frameCount++; }
 
@@ -548,10 +557,11 @@ void GBA::LineEnd()
         dispstat = (u16)(dispstat & ~DS_VCNT_FLAG);
     }
     if (dispstat & DS_HBLANK_IRQ) RaiseIrq(kIrqHBlank);
-    // ★ R1382：HBlank DMA（START = 2 / 0x2000）—— 逐行特效靠它。
-    //   原来只接了 VBlank（0x1000），HBlank 通道永远不会触发。
-    for (int n = 0; n < 4; n++)
-        if ((dma[n].ctl & (DMA_ENABLE | DMA_START_MASK)) == (DMA_ENABLE | 0x2000)) RunDma(n);
+    // HBlank DMA（START = 2 / 0x2000）仅在可见扫描线 0..159 触发（VBlank 行不触发）
+    if (prevLine < kLinesVisible) {
+        for (int n = 0; n < 4; n++)
+            if ((dma[n].ctl & (DMA_ENABLE | DMA_START_MASK)) == (DMA_ENABLE | 0x2000)) RunDma(n);
+    }
 
     if (line < kLinesVisible) {
         if (perfDetail) {
@@ -865,7 +875,7 @@ bool GBA::SWI(u32 num)
                     for (int bi = 31; bi >= 0 && out < len; bi--) {
                         u8 node = (nodePos < sizeof(tree)) ? tree[nodePos] : 0;
                         u32 bit = (bits32 >> bi) & 1u;
-                        u32 nextPos = ((nodePos & ~1u) + ((u32)(node & 0x3Fu) + 1u) * 2u + bit) - 1u;
+                        u32 nextPos = (((nodePos + 1u) & ~1u) + ((u32)(node & 0x3Fu) + 1u) * 2u + bit) - 1u;
                         bool isLeaf = bit ? ((node & 0x40u) != 0) : ((node & 0x80u) != 0);
                         if (isLeaf) {
                             u8 val = (nextPos < sizeof(tree)) ? tree[nextPos] : 0;
@@ -1085,9 +1095,97 @@ void GBA::RenderLine(int y)
         return;
     }
 
-    // ---------------- 窗口：每像素一组"哪些层允许显示 + 本区域要不要色彩特效" ----------------
-    // WININ(048h)/WINOUT(04Ah)：0-3 BG0-3｜4 OBJ｜5 色彩特效；WINOUT 另有 8-11 OBJ-WIN BG｜12 OBJ-WIN 使能｜13 OBJ-WIN 特效
-    // DISPCNT：bit13 WIN0、bit14 WIN1、bit15 OBJ WIN；任一启用则"窗口外"区域自动生效
+    const bool isRealGba = (rom.size() < 0xAC || std::memcmp(rom.data() + 0xA0, "HMDS", 4) != 0);
+
+    // ---------------- 先扫描 OBJ 精灵与 OBJ 窗口掩码（使 OBJWIN 同样作用于 BG0..3） ----------------
+    int  oPrio[240], oIdx[240];
+    u16  oCol[240];
+    bool objSemi[240] = {};
+    bool obw[240] = {};
+    for (int x = 0; x < 240; x++) { oPrio[x] = 4; oIdx[x] = -1; oCol[x] = 0; }
+    if (dispcnt & 0x01000) {                      // bit12 = OBJ 使能
+        const bool map1d = (dispcnt & 0x0040) != 0;
+        for (int i = 0; i < 128; i++) {
+            u16 a0 = (u16)(oam[i * 8 + 0] | (oam[i * 8 + 1] << 8));
+            u16 a1 = (u16)(oam[i * 8 + 2] | (oam[i * 8 + 3] << 8));
+            u16 a2 = (u16)(oam[i * 8 + 4] | (oam[i * 8 + 5] << 8));
+            int omode = (a0 >> 10) & 3;                         // attr0 bits10-11 = OBJ Mode
+            if (isRealGba && omode == 3) continue;              // GBATEK: OBJ mode 3 prohibited
+            bool rot   = (a0 & 0x0100) != 0;
+            bool dbl   = rot && (a0 & 0x0200) != 0;
+            bool c256;
+            if (isRealGba) {
+                if (!rot && (a0 & 0x0200)) continue;            // GBATEK: 非仿射 bit9=OBJ 禁用
+                c256 = (a0 & 0x2000) != 0;                      // GBATEK: bit13=256色(8bpp)
+            } else {
+                int  gfx = (a0 >> 12) & 3;
+                if (!rot && gfx == 3) continue;                 // 保留旧 HMDS 夹具口径防回归
+                c256 = (gfx & 1) != 0;
+            }
+            int y0 = a0 & 0xFF;
+            if (y0 >= 160) y0 -= 256;
+            int shp = isRealGba ? ((a0 >> 14) & 3) : ((a1 >> 14) & 3);
+            int siz = isRealGba ? ((a1 >> 14) & 3) : ((a0 >> 14) & 3);
+            int w = kObjW[shp][siz], h = kObjH[shp][siz];
+            if (!w || !h) continue;
+            int dw = rot && dbl ? w * 2 : w, dh = rot && dbl ? h * 2 : h;
+            if (y0 > y || y0 + dh <= y) continue;
+            int x0 = a1 & 0x1FF;
+            if (x0 >= 240) x0 -= 512;
+            bool flipH = !rot && (a1 & 0x1000) != 0;
+            bool flipV = !rot && (a1 & 0x2000) != 0;
+            int  prio   = (a2 >> 10) & 3;
+            u32  palOfs = (u32)((a2 >> 12) & 15);
+            u32  tile   = (a2 & 0x3FFu) & ((c256 && isRealGba) ? ~1u : ~0u);
+            int  row = y - y0;
+            if (flipV) row = h - 1 - row;
+            const u32 blocksW = (u32)w >> 3;
+            const u32 stride2d = isRealGba ? 32u : (c256 ? 64u : 32u);
+
+            s16 pa = 0, pb = 0, pc = 0, pd2 = 0;
+            int cx = 0, cy = 0;
+            if (rot) {
+                u32 pg = (u32)((a1 >> 9) & 31);
+                auto OA = [&](u32 o) -> s16 {
+                    return (s16)(oam[(pg * 0x20u + o) & 0x3FFu] | (oam[(pg * 0x20u + o + 1) & 0x3FFu] << 8));
+                };
+                pa = OA(0x06); pb = OA(0x0E); pc = OA(0x16); pd2 = OA(0x1E);
+                cx = x0 + ((isRealGba ? dw : w) >> 1);
+                cy = y0 + ((isRealGba ? dh : h) >> 1);
+            }
+            for (int x = (x0 < 0 ? -x0 : 0); x < dw && x0 + x < 240; x++) {
+                int col = x, rrow = row;
+                if (rot) {
+                    s32 dsx = x0 + x - cx, dsy = y - cy;
+                    s32 tx  = (((s32)pa * dsx + (s32)pb * dsy) >> 8) + (w >> 1);
+                    s32 ty  = (((s32)pc * dsx + (s32)pd2 * dsy) >> 8) + (h >> 1);
+                    if (tx < 0 || tx >= w || ty < 0 || ty >= h) continue;
+                    col = tx; rrow = ty;
+                } else if (flipH) col = w - 1 - col;
+                u32 rr = (u32)rrow;
+                u32 numMul = c256 ? 2u : 1u;
+                u32 numOfs = map1d ? ((rr >> 3) * blocksW + ((u32)col >> 3)) * numMul
+                                   : ((rr >> 3) * stride2d + ((u32)col >> 3) * numMul);
+                u32 addr = 0x10000u + (tile + numOfs) * 32u
+                         + (c256 ? (rr & 7u) * 8u + (u32)(col & 7)
+                                 : (rr & 7u) * 4u + ((u32)(col & 7) >> 1));
+                if (addr >= sizeof(vram)) continue;
+                u8  b4  = vram[addr];
+                u8  idx = c256 ? b4 : (u8)((b4 >> ((col & 1u) * 4u)) & 0xFu);
+                if (!idx) continue;
+                int px = x0 + x;
+                if (omode == 2) { obw[px] = true; continue; }
+                u32 cid = 256u + (c256 ? (idx & 255u) : (16u * palOfs + (idx & 15u)));
+                u16 c = C555to565((u16)(pal[(cid * 2u) % sizeof(pal)] | (pal[(cid * 2u + 1) % sizeof(pal)] << 8)));
+                if (prio < oPrio[px] || (prio == oPrio[px] && i < oIdx[px])) {
+                    oPrio[px] = prio; oIdx[px] = i; oCol[px] = c;
+                    objSemi[px] = (omode == 1);
+                }
+            }
+        }
+    }
+
+    // ---------------- 窗口：严格按 GBATEK 优先级 WIN0 > WIN1 > OBJWIN > WINOUT ----------------
     const u16 winin  = (u16)IoRead(0x048, 2);
     const u16 winout = (u16)IoRead(0x04A, 2);
     const u16 w0h = (u16)IoRead(0x040, 2), w1h = (u16)IoRead(0x042, 2);
@@ -1096,19 +1194,24 @@ void GBA::RenderLine(int y)
     const bool obwOn  = (dispcnt & 0x8000) != 0;
     const int w0x1 = w0h >> 8, w0x2 = w0h & 0xFF, w0y1 = w0v >> 8, w0y2 = w0v & 0xFF;
     const int w1x1 = w1h >> 8, w1x2 = w1h & 0xFF, w1y1 = w1v >> 8, w1y2 = w1v & 0xFF;
+    auto winContains = [](int v, int lo, int hi) -> bool {
+        return (lo <= hi) ? (v >= lo && v < hi) : (v >= lo || v < hi);
+    };
     u8 allow[240];
-    // ★ 只有**任一窗口被启用**时才有"窗口外区域"这回事（GBATEK："if any of these regions is enabled
-    //   then the Outside of Windows region is automatically enabled, too"）。三处都没开 ⇒ 不做任何门控，
-    //   全层可见、特效照 BLDCNT 走。按"WINOUT 恒门控"实现会把从没写过 WINOUT 的 ROM 判成全黑
-    //   （本轮改完的瞬间 25 个像素探针全变 0x0000 就是这么来的）。
     const bool winActive = win0On || win1On || obwOn;
     for (int x = 0; x < 240; x++) allow[x] = winActive ? (u8)(winout & 0x3F) : 0x3F;
-    // ★ X1>X2 的**回绕**语义、两窗口重叠时的**先后**都没取到出处 ⇒ 只实现 X1<=x<X2 的矩形，
-    //   重叠时按"W1 覆盖 W0"（与常见实现一致但**未取证**）；夹具只喂不重叠、不回绕的窗口。
-    if (win0On && y >= w0y1 && y < w0y2)
-        for (int x = 0; x < 240; x++) if (x >= w0x1 && x < w0x2) allow[x] = (u8)(winin & 0x3F);
-    if (win1On && y >= w1y1 && y < w1y2)
-        for (int x = 0; x < 240; x++) if (x >= w1x1 && x < w1x2) allow[x] = (u8)((winin >> 8) & 0x3F);
+    if (obwOn) {
+        const u8 obwMask = (u8)(((winout >> 8) & 0x1F) | ((winout & 0x2000) ? 0x20 : 0));
+        for (int x = 0; x < 240; x++) if (obw[x]) allow[x] = obwMask;
+    }
+    if (win1On && winContains(y, w1y1, w1y2)) {
+        const u8 w1Mask = (u8)((winin >> 8) & 0x3F);
+        for (int x = 0; x < 240; x++) if (winContains(x, w1x1, w1x2)) allow[x] = w1Mask;
+    }
+    if (win0On && winContains(y, w0y1, w0y2)) {
+        const u8 w0Mask = (u8)(winin & 0x3F);
+        for (int x = 0; x < 240; x++) if (winContains(x, w0x1, w0x2)) allow[x] = w0Mask;
+    }
 
     // ---------------- 每像素保留"最上 + 次上"两个候选（混合需要 1st 与 2nd target） ----------------
     // rank 小者在上：BG b = prio*8 + b｜OBJ = prio*8 + 4（同优先级 BG 盖 OBJ）｜背景 BD = 32
@@ -1126,7 +1229,6 @@ void GBA::RenderLine(int y)
     };
 
     // ---------------- BG 文本层 ----------------
-    const bool isRealGba = (rom.size() < 0xAC || std::memcmp(rom.data() + 0xA0, "HMDS", 4) != 0);
     const int bgRankOfs = isRealGba ? 1 : 0;   // GBATEK: 同优先级 OBJ(prio*8+0) 盖在 BG0..3(prio*8+1..4) 之上；旧 HMDS 夹具沿用 BG 盖 OBJ
     const u16 mos = (u16)IoRead(0x04C, 2);
     const int mhs = (mos & 15) + 1, mvs = ((mos >> 4) & 15) + 1;    // MOSAIC 的 H/V 是"减 1"值
@@ -1241,121 +1343,13 @@ void GBA::RenderLine(int y)
         }
     }
 
-    // ---------------- OBJ 精灵层 ----------------
-    bool objSemi[240] = {};
-    if (dispcnt & 0x01000) {                      // bit12 = OBJ 使能
-        // ★ 第 80 轮定案（GBATEK「OBJ Tile Mapping」原文）：bit6=1 ⇒ 一维映射（块顺序排列，
-        //   16x16 @块4 = 4,5 / 6,7；8bpp 每块占 2 号 ⇒ 4,6 / 8,A）；bit6=0 ⇒ 二维 32x32 矩阵
-        //   （同一精灵第二行 = +0x20 号；8bpp 行距 = +0x40 号）。
-        //   ⚠ 上一版（R76-R79）两处都写成"先行后列"（= 一维布局）且 1D 直接不画 —— Python 期望模型
-        //   用了同一个错公式 ⇒ 25 个探针全绿（夹具自证）。本轮两头一起改 + 相位 2 探针钉死两种布局。
-        const bool map1d = (dispcnt & 0x0040) != 0;
-        {
-            int  oPrio[240], oIdx[240];
-            u16  oCol[240];
-            for (int x = 0; x < 240; x++) { oPrio[x] = 4; oIdx[x] = -1; oCol[x] = 0; }
-            bool obw[240] = {};                   // OBJ 窗口掩码（mode==2 的对象非透明点）
-            for (int i = 0; i < 128; i++) {
-                u16 a0 = (u16)(oam[i * 8 + 0] | (oam[i * 8 + 1] << 8));
-                u16 a1 = (u16)(oam[i * 8 + 2] | (oam[i * 8 + 3] << 8));
-                u16 a2 = (u16)(oam[i * 8 + 4] | (oam[i * 8 + 5] << 8));
-                int mode = (a0 >> 10) & 3;                         // attr0 bits10-11 = OBJ Mode
-                // ★ 第 82 轮（GBATEK「OAM Attributes」）：attr0 bit8 = 旋转/缩放标志。
-                //   置位时 bit9 = 双倍尺寸（不再是"禁用"位）、attr1 bits9-13 = 32 组参数的组号
-                //   （bits12-13 不再是翻转位）；禁用组合 bits12-13==3 只在非仿射时有效。
-                bool rot   = (a0 & 0x0100) != 0;
-                bool dbl   = rot && (a0 & 0x0200) != 0;
-                bool c256;
-                if (isRealGba) {
-                    if (!rot && (a0 & 0x0200)) continue;           // GBATEK: 非仿射 bit9=OBJ 禁用
-                    c256 = (a0 & 0x2000) != 0;                     // GBATEK: bit13=256色(8bpp)
-                } else {
-                    int  gfx = (a0 >> 12) & 3;
-                    if (!rot && gfx == 3) continue;                // 保留旧 HMDS 夹具口径防回归
-                    c256 = (gfx & 1) != 0;
-                }
-                int y0 = a0 & 0xFF;
-                if (y0 >= 160) y0 -= 256;
-                // R1857: GBATEK 标准 OAM attr0[15:14]=Shape, attr1[15:14]=Size（旧 HMDS 教学夹具沿用反置顺序）
-                int shp = isRealGba ? ((a0 >> 14) & 3) : ((a1 >> 14) & 3);
-                int siz = isRealGba ? ((a1 >> 14) & 3) : ((a0 >> 14) & 3);
-                int w = kObjW[shp][siz], h = kObjH[shp][siz];
-                if (!w || !h) continue;
-                // ★ 显示区：仿射时可为双倍（GBATEK「Double-Size」）；Y 裁剪按显示区高
-                int dw = rot && dbl ? w * 2 : w, dh = rot && dbl ? h * 2 : h;
-                if (y0 > y || y0 + dh <= y) continue;
-                int x0 = a1 & 0x1FF;
-                if (x0 >= 240) x0 -= 512;
-                bool flipH = !rot && (a1 & 0x1000) != 0;           // 仿射时 bits12-13 是参数组号
-                bool flipV = !rot && (a1 & 0x2000) != 0;
-                int  prio   = (a2 >> 10) & 3;
-                u32  palOfs = (u32)((a2 >> 12) & 15);
-                u32  tile   = a2 & 0x3FF;
-                int  row = y - y0;
-                if (flipV) row = h - 1 - row;
-                const u32 blocksW = (u32)w >> 3;
-
-                // ---- 仿射精灵（GBATEK「OAM Rotation/Scaling Parameters」）----
-                //   参数组 k：PA=OAM[0x06+k*0x20] PB=+8 PC=+0x10 PD=+0x18（各 16 位 8.8 定点），
-                //   含义与 BG 仿射一致（PA=dx PB=dmx PC=dy PD=dmy）。
-                //   旋转中心：常规仿射 = (x0+w/2, y0+h/2)，双倍尺寸 = (x0+dw/2, y0+dh/2) = (x0+w, y0+h)
-                //   逆映射：tx = ((PA*Δsx + PB*Δsy) >> 8) + w/2，ty 同理；纹理外 ⇒ 透明。
-                //   ⚠ 半字参数在 OAM 里**不按 16 位对齐摆放**（组内偏移 6/14/22/30 字节）⇒ 逐字节拼。
-                s16 pa = 0, pb = 0, pc = 0, pd2 = 0;
-                int cx = 0, cy = 0;                                // 旋转中心（仅仿射路径使用）
-                if (rot) {
-                    u32 pg = (u32)((a1 >> 9) & 31);
-                    auto OA = [&](u32 o) -> s16 {
-                        return (s16)(oam[(pg * 0x20u + o) & 0x3FFu] | (oam[(pg * 0x20u + o + 1) & 0x3FFu] << 8));
-                    };
-                    pa = OA(0x06); pb = OA(0x0E); pc = OA(0x16); pd2 = OA(0x1E);
-                    cx = x0 + ((isRealGba ? dw : w) >> 1);
-                    cy = y0 + ((isRealGba ? dh : h) >> 1);
-                }
-                for (int x = (x0 < 0 ? -x0 : 0); x < dw && x0 + x < 240; x++) {
-                    int col = x, rrow = row;
-                    if (rot) {
-                        s32 dsx = x0 + x - cx, dsy = y - cy;
-                        s32 tx  = (((s32)pa * dsx + (s32)pb * dsy) >> 8) + (w >> 1);
-                        s32 ty  = (((s32)pc * dsx + (s32)pd2 * dsy) >> 8) + (h >> 1);
-                        if (tx < 0 || tx >= w || ty < 0 || ty >= h) continue;   // 纹理外 = 透明
-                        col = tx; rrow = ty;
-                    } else if (flipH) col = w - 1 - col;
-                    u32 rr = (u32)rrow;
-                    // ★ 第 80 轮：取块号。块号单位 = 32 字节（8bpp 一块占 2 号）。
-                    //   1D：行距 = blocksW 号（8bpp ×2）；2D：行距 = 32 号（8bpp 64 号 = 32x32 矩阵）。
-                    u32 numMul = c256 ? 2u : 1u;
-                    u32 numOfs = map1d ? ((rr >> 3) * blocksW + ((u32)col >> 3)) * numMul
-                                       : ((rr >> 3) * (c256 ? 64u : 32u) + ((u32)col >> 3) * numMul);
-                    u32 addr = 0x10000u + (tile + numOfs) * 32u
-                             + (c256 ? (rr & 7u) * 8u + (u32)(col & 7)
-                                     : (rr & 7u) * 4u + ((u32)(col & 7) >> 1));
-                    if (addr + 8 > sizeof(vram)) continue;   // 越界（多块对象滚出 OBJ 区）⇒ 该点不画
-                    u8  b4  = vram[addr];
-                    u8  idx = c256 ? b4 : (u8)((b4 >> ((col & 1u) * 4u)) & 0xFu);
-                    if (!idx) continue;                            // 色 0 = 透明
-                    int px = x0 + x;
-                    // ★ OBJ 窗口：mode==2 的对象只贡献"窗口掩码"，本身不显示，颜色/调色板/优先级一律忽略
-                    if (mode == 2) { obw[px] = true; continue; }
-                    // ★ OBJ 颜色取自 **OBJ 调色板**（0x05000200 = pal 第 256 号色起）
-                    u32 cid = 256u + (c256 ? (idx & 255u) : (16u * palOfs + (idx & 15u)));
-                    u16 c = C555to565((u16)(pal[(cid * 2u) % sizeof(pal)] | (pal[(cid * 2u + 1) % sizeof(pal)] << 8)));
-                    if (prio < oPrio[px] || (prio == oPrio[px] && i < oIdx[px])) {
-                        oPrio[px] = prio; oIdx[px] = i; oCol[px] = c;
-                        objSemi[px] = (mode == 1);                 // 半透明 OBJ
-                    }
-                }
-            }
-            if (obwOn) {
-                for (int x = 0; x < 240; x++)
-                    if (obw[x]) allow[x] = (u8)(((winout >> 8) & 0x1F) | ((winout & 0x2000) ? 0x20 : 0));
-            }
-            const int objRankOfs = isRealGba ? 0 : 4;
-            for (int x = 0; x < 240; x++) {
-                if (oIdx[x] < 0) continue;
-                if (!(allow[x] & 0x10)) continue;                  // 本区域不许 OBJ 显示
-                Push(x, oPrio[x] * 8 + objRankOfs, 4, oCol[x]);
-            }
+    // ---------------- 提交 OBJ 精灵层像素 ----------------
+    if (dispcnt & 0x01000) {
+        const int objRankOfs = isRealGba ? 0 : 4;
+        for (int x = 0; x < 240; x++) {
+            if (oIdx[x] < 0) continue;
+            if (!(allow[x] & 0x10)) continue;                  // 本区域不许 OBJ 显示
+            Push(x, oPrio[x] * 8 + objRankOfs, 4, oCol[x]);
         }
     }
 
@@ -1468,7 +1462,10 @@ void GBA::BackupWrite(u32 off, u8 v)
     }
     bool is5555 = (w == 0x5555), is2AAA = (w == 0x2AAA);
     switch (flState) {
-    case 0: if (is5555 && v == 0xAA) flState = 1; break;
+    case 0:
+        if (is5555 && v == 0xAA) flState = 1;
+        else if (v == 0xF0) flIdMode = false;
+        break;
     case 1: flState = (is2AAA && v == 0x55) ? 2 : ((is5555 && v == 0xAA) ? 1 : 0); break;
     case 2:
         if (is5555) switch (v) {
@@ -1606,6 +1603,8 @@ bool GBA::LoadROM(const std::string& path, std::string& err)
         }
     }
     if (!backupForced) backup = backupAuto;
+    memset(backupMem, backup == Backup::Sram ? 0x00 : 0xFF, sizeof(backupMem));
+    savDirty = false;
     LOGI("GBA 备份: %s（ROM ID 串识别=%s%s）", BackupName(),
          backupAuto == Backup::Sram ? "SRAM/无串" : BackupName(),
          backupForced ? "，CLI 覆盖" : "");
@@ -1649,9 +1648,7 @@ void GBA::Reset()
     memset(pal, 0, sizeof(pal));
     memset(vram, 0, sizeof(vram)); memset(oam, 0, sizeof(oam));
     memset(io, 0, sizeof(io));
-    // ★ 第 80 轮：备份介质复位 —— 内容按"上电默认值"重置（FLASH/EEPROM 擦除态 = FF，SRAM = 00），
-    //   状态机回空闲。真文件内容由随后的 SaveLoadFile() 覆盖进来（换卡 = 新介质，合理）。
-    memset(backupMem, backup == Backup::Sram ? 0x00 : 0xFF, sizeof(backupMem));
+    // 软复位保留卡带电池/Flash/EEPROM 内容（仅在 LoadROM 换卡时清为默认擦除态），状态机回空闲。
     flState = 0; flIdMode = flWriteArm = flBankArm = false; flBank = 0;
     eeState = 0; eeBits = 0; eeAcc = 0; eeBlock = 0; eeData = 0;
     memset(tm, 0, sizeof(tm)); memset(dma, 0, sizeof(dma));
@@ -1664,7 +1661,7 @@ void GBA::Reset()
     dmaCount = 0; irqTaken = 0; lastSwi = 0xFFFFFFFF;
     memset(swiCount, 0, sizeof(swiCount));
     memset(fb, 0, sizeof(fb));
-    cheatMem = new GbaCheatMem(this);
+    if (!cheatMem) cheatMem = new GbaCheatMem(this);
 
     g_gbaIntrWaitPending = false;
     g_gbaIntrWaitMask = 0;

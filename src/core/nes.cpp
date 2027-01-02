@@ -4,6 +4,7 @@
 //           tools/ref/6502_opcodes.txt（pastraiser）+ nestest 黄金日志逐指令对拍
 // ============================================================================
 #include "nes.h"
+#include "android_bridge.h"
 #include <cstdio>
 #include <cstring>
 #ifdef _WIN32
@@ -66,7 +67,7 @@ void NES::Reset()
     s_nesApuDcPrevY = 0.0;
     if (prg.empty()) s_nesLegacyPpu = true;
     memset(ram, 0, sizeof(ram));
-    memset(prgRam, 0, sizeof(prgRam));
+    if (!hasBattery) memset(prgRam, 0, sizeof(prgRam));
     if (!s_nesLegacyPpu) {
         // R1883 / R1892: 真实 ROM 复位时清净 PPU 与 APU 渲染/发声态，避免切换不同 ROM 残留旧画面或串音
         memset(vram, 0, sizeof(vram));
@@ -142,13 +143,29 @@ bool NES::LoadROM(const std::string& path, std::string& err)
         s_nesLegacyPpu = (isDemo || isPpu);
     }
     romPath = path;
+    memset(prgRam, 0, sizeof(prgRam));
+    sramDirty = false;
     LOGI("NES ROM: %s 大小=%zu PRG=%dx16K CHR=%dx8K Mapper=%d %s 电池=%d",
          path.c_str(), all.size(), prgBanks, chrBanks, mapperNo, mirrorMode ? "纵" : "横",
          (int)hasBattery);
     Reset();
-    // R1337: 有电池的卡带自动读档（Reset 会清零 prgRam，所以必须在其后）
     if (hasBattery && NesAutoLoadSram(path))
         LOGI("NES SRAM: 已载入 %s", NesSramPathFor(path).c_str());
+    return true;
+}
+
+bool NES::NesSaveSram(const std::string& p) const
+{
+    return yandroid::WriteFixedBatteryFile(p, prgRam, sizeof(prgRam));
+}
+
+bool NES::NesLoadSram(const std::string& p)
+{
+    std::vector<uint8_t> bytes;
+    if (!yandroid::ReadBinaryFile(p, bytes, sizeof(prgRam) * 4u) || bytes.size() < sizeof(prgRam))
+        return false;
+    std::memcpy(prgRam, bytes.data(), sizeof(prgRam));
+    sramDirty = false;
     return true;
 }
 

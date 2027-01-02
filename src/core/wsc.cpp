@@ -5,6 +5,7 @@
 //   + PPU（4 色/16 色 packed 两模式，BG/FG/精灵三层）。
 // ============================================================================
 #include "wsc.h"
+#include "android_bridge.h"
 
 // R1897: WSC 真机硬件音频扩展状态（按 WSC 实例指针静态隔离，零新增 class WSC 成员字段）
 //   仅在加载真实卡带 ROM（rom.size() >= 65536u）时启用，确保空 ROM 历史音频考卷逐位零回归。
@@ -75,8 +76,23 @@ bool WSC::LoadROM(const std::string& path, std::string& err)
     // 头 = ROM 末 10 字节（wstech24 §6）：byte1 = 00 WS / 01 WSC
     colorMode = rom.size() >= 10 && rom[rom.size() - 10 + 1] == 0x01;
     title = "WSC";
-        { const bool _sav = WscAutoLoadSram(path);   // R834
+    memset(sram, 0, sizeof(sram));
+    { const bool _sav = WscAutoLoadSram(path);
       LOGI("WSC SRAM: %s %s", _sav ? "loaded" : "not-found", WscSramPathFor(path).c_str()); }
+    return true;
+}
+
+bool WSC::WscSaveSram(const std::string& p)
+{
+    return yandroid::WriteFixedBatteryFile(p, sram, sizeof(sram));
+}
+
+bool WSC::WscLoadSram(const std::string& p)
+{
+    std::vector<uint8_t> bytes;
+    if (!yandroid::ReadBinaryFile(p, bytes, sizeof(sram) * 4u) || bytes.size() < sizeof(sram))
+        return false;
+    std::memcpy(sram, bytes.data(), sizeof(sram));
     return true;
 }
 

@@ -35,20 +35,8 @@ public:
     u8  ram[0x2000] = {};           // $F80000（8KB，常映射 MPR1）
     // R846: 电池存挡 SRAM（8KB，HuCard/BRAM 口径）
     u8   sram[0x2000] = {};
-    bool PceSaveSram(const std::string& p) {
-        FILE* f = std::fopen(p.c_str(), "wb");
-        if (!f) return false;
-        const size_t n = std::fwrite(sram, 1, sizeof(sram), f);
-        std::fclose(f);
-        return n == sizeof(sram);
-    }
-    bool PceLoadSram(const std::string& p) {
-        FILE* f = std::fopen(p.c_str(), "rb");
-        if (!f) return false;
-        const size_t n = std::fread(sram, 1, sizeof(sram), f);
-        std::fclose(f);
-        return n == sizeof(sram);
-    }
+    bool PceSaveSram(const std::string& p);
+    bool PceLoadSram(const std::string& p);
     static std::string PceSramPathFor(const std::string& romPath) {
         const size_t dot = romPath.find_last_of('.');
         const size_t sep = romPath.find_last_of("/\\");

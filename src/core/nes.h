@@ -44,20 +44,8 @@ public:
     //   prgRam 一直是 8KB；这里补"要不要落盘"和存/读/自动加载。
     bool hasBattery = false;        // 卡带声明了电池
     bool sramDirty  = false;        // 写入过 6000-7FFF
-    bool NesSaveSram(const std::string& p) const {
-        FILE* f = std::fopen(p.c_str(), "wb");
-        if (!f) return false;
-        const size_t n = std::fwrite(prgRam, 1, sizeof(prgRam), f);
-        std::fclose(f);
-        return n == sizeof(prgRam);
-    }
-    bool NesLoadSram(const std::string& p) {
-        FILE* f = std::fopen(p.c_str(), "rb");
-        if (!f) return false;
-        const size_t n = std::fread(prgRam, 1, sizeof(prgRam), f);
-        std::fclose(f);
-        return n == sizeof(prgRam);
-    }
+    bool NesSaveSram(const std::string& p) const;
+    bool NesLoadSram(const std::string& p);
     static std::string NesSramPathFor(const std::string& romPath) {
         const size_t dot = romPath.find_last_of('.');
         const size_t sep = romPath.find_last_of("/\\");

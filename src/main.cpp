@@ -1,6 +1,7 @@
 extern unsigned g_mdIrqAcks;   // R756: CPU IRQ ack count
 // main.cpp - 模拟器入口（控制台测试模式 + Win32 窗口模式）
 #include "common.h"
+#include <shellapi.h>
 #include <utility>
 #include "version.h"
 #include "exams/exams_decls.h"
@@ -1166,23 +1167,62 @@ static const char* LibraryText(const char* zh, const char* en)
     return I18nLang() == LANG_EN ? en : zh;
 }
 // Adding a game records its existing path. No ROM is moved, opened, or counted as played.
-static void AddLibraryFiles(const std::vector<std::wstring>& paths)
+// Supports dropped/selected folders (1 level deep) and .zip/.7z/.cso/.cia containers.
+static int AddLibraryFiles(const std::vector<std::wstring>& rawPaths, std::string* outSinglePath = nullptr)
 {
+    std::vector<std::wstring> paths;
+    paths.reserve(rawPaths.size());
+    for (const std::wstring& p : rawPaths) {
+        const DWORD attrs = GetFileAttributesW(p.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES) continue;
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+            WIN32_FIND_DATAW fd{};
+            HANDLE fh = FindFirstFileW((p + L"\\*").c_str(), &fd);
+            if (fh != INVALID_HANDLE_VALUE) {
+                do {
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                    paths.push_back(p + L"\\" + fd.cFileName);
+                } while (FindNextFileW(fh, &fd));
+                FindClose(fh);
+            }
+        } else {
+            paths.push_back(p);
+        }
+    }
     const int before = g_lib.Size();
     int first = -1, skipped = 0;
+    std::string singleCandidate;
+    int validCount = 0;
     for (const std::wstring& path : paths) {
         const DWORD attrs = GetFileAttributesW(path.c_str());
-        if (attrs == INVALID_FILE_ATTRIBUTES || attrs & FILE_ATTRIBUTE_DIRECTORY) { ++skipped; continue; }
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) { ++skipped; continue; }
         std::string utf8(path.size()*4, 0);
         const int n = WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,path.data(),(int)path.size(),
                                           utf8.data(),(int)utf8.size(),nullptr,nullptr);
         if (n<=0) { ++skipped; continue; }
         utf8.resize(n);
         std::replace(utf8.begin(),utf8.end(),'\\','/');
-        if (!*GameLibrary::CoreIdForPath(utf8) || g_lib.FindByPath(utf8)>=0) { ++skipped; continue; }
-        const int idx = g_lib.Ensure(utf8);
+        std::string cid = GameLibrary::CoreIdForPath(utf8);
+        if (cid.empty() && (yandroid::IsZipPath(utf8.c_str()) || yandroid::Is7zPath(utf8.c_str()) ||
+                            yandroid::IsCsoPath(utf8.c_str()) || yandroid::IsCiaPath(utf8.c_str()))) {
+            std::string tmpRom, tmpCore, tmpErr;
+            if (yandroid::ResolveRomPath(utf8, "zipcache", tmpRom, tmpCore, tmpErr) && !tmpCore.empty()) {
+                cid = tmpCore;
+            }
+        }
+        if (cid.empty()) { ++skipped; continue; }
+        ++validCount;
+        singleCandidate = utf8;
+        int existing = g_lib.FindByPath(utf8);
+        if (existing >= 0) {
+            if (first < 0) first = existing;
+            ++skipped;
+            continue;
+        }
+        const int idx = g_lib.UpsertWithMeta(utf8, GameLibrary::TitleForPath(utf8), cid);
         if (first<0) first=idx;
     }
+    if (outSinglePath && validCount == 1 && paths.size() == 1) *outSinglePath = singleCandidate;
     const int added = g_lib.Size()-before;
     if (added>0) {
         const bool saved = g_lib.Save(GameLibrary::DefaultPath());
@@ -1194,14 +1234,22 @@ static void AddLibraryFiles(const std::vector<std::wstring>& paths)
         if (it != g_homeView.end()) SelectLibraryItem((int)(it-g_homeView.begin()));
         if (!saved) {
             g_homeStatus = LibraryText("已临时添加，游戏库写入失败","Added for this session only. Could not save library");
-            return;
+            return added;
         }
+    } else if (first >= 0) {
+        g_homeTab = 2;
+        g_homeQuery.clear();
+        g_homeCore.clear();
+        RebuildHomeView();
+        auto it = std::find(g_homeView.begin(),g_homeView.end(),first);
+        if (it != g_homeView.end()) SelectLibraryItem((int)(it-g_homeView.begin()));
     }
     char message[160];
     snprintf(message,sizeof(message),LibraryText("已添加 %d 款，跳过 %d 个同名或不支持的文件",
         "Added %d games, skipped %d duplicate names or unsupported files"),added,skipped);
     g_homeStatus = message;
     g_homeDirty = true;
+    return added;
 }
 static void ChooseLibraryFiles()
 {
@@ -1211,7 +1259,7 @@ static void ChooseLibraryFiles()
     OPENFILENAMEW picker{};
     picker.lStructSize = sizeof(picker);
     picker.hwndOwner = g_hwnd;
-    picker.lpstrFilter = L"ROM\0*.nds;*.dsi;*.gba;*.gb;*.gbc;*.nes;*.fds;*.md;*.gen;*.smd;*.bin;*.pce;*.tg16;*.sgx;*.ws;*.wsc;*.sfc;*.smc;*.swc\0";
+    picker.lpstrFilter = L"ROM / Archive\0*.nds;*.dsi;*.gba;*.gb;*.gbc;*.nes;*.fds;*.md;*.gen;*.smd;*.bin;*.pce;*.tg16;*.sgx;*.ws;*.wsc;*.sfc;*.smc;*.swc;*.cue;*.iso;*.chd;*.cso;*.m3u;*.psx;*.n64;*.z64;*.v64;*.sms;*.gg;*.msx;*.tap;*.sna;*.z80;*.com;*.zip;*.7z\0";
     picker.lpstrTitle = I18nLang()==LANG_EN ? L"Add games" : L"添加游戏";
     picker.lpstrFile = names.data();
     picker.nMaxFile = (DWORD)names.size();
@@ -1392,6 +1440,10 @@ static void LibraryPointer(HWND h, UINT msg, LPARAM lp)
     }
 }
 static HDC g_presentDC = nullptr;
+// Forward declarations for Win32 message handlers
+bool StartGame(const std::string& path);
+static bool FlushDesktopBattery(IEmulatorCore* core, const std::string& romPath, bool force);
+
 static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
@@ -1413,6 +1465,32 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
                 RECT rc = {};
                 GetClientRect(h, &rc);
                 BitBlt((HDC)wp, 0, 0, rc.right, rc.bottom, g_presentDC, 0, 0, SRCCOPY);
+            }
+            return 0;
+        }
+        case WM_DROPFILES: {
+            HDROP hDrop = (HDROP)wp;
+            const UINT count = DragQueryFileW(hDrop, 0xFFFFFFFFu, nullptr, 0);
+            std::vector<std::wstring> dropped;
+            dropped.reserve(count);
+            for (UINT i = 0; i < count; ++i) {
+                const UINT len = DragQueryFileW(hDrop, i, nullptr, 0);
+                if (len == 0) continue;
+                std::wstring buf(len + 1, L'\0');
+                if (DragQueryFileW(hDrop, i, buf.data(), len + 1) > 0) {
+                    buf.resize(len);
+                    dropped.push_back(std::move(buf));
+                }
+            }
+            DragFinish(hDrop);
+            std::string singleRom;
+            AddLibraryFiles(dropped, &singleRom);
+            if (!singleRom.empty()) {
+                if (g_page == PAGE_HOME) {
+                    g_homeActivate = true;
+                } else {
+                    if (StartGame(singleRom)) g_page = PAGE_NONE;
+                }
             }
             return 0;
         }
@@ -1478,7 +1556,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             bool held = (wp & (MK_LBUTTON | MK_RBUTTON)) != 0 || isDownMsg;
             int tx = 0, ty = 0;
             bool hit = false;
-            if (g_disp.mouseTouch && held && !isUpMsg) {
+            if (g_core == CoreById("nds") && g_disp.mouseTouch && held && !isUpMsg) {
                 RECT rc = {};
                 GetClientRect(h, &rc);
                 int cx = 0, cy = 0, scr = -1;
@@ -2297,6 +2375,28 @@ static void UiUpdate(float dtMs)
         LOGI("显示: 屏幕布局 ⇒ %s（%s）", DisplayLayoutName(g_disp.screenLayout),
              okSave ? "已写入 display.json" : "写盘失败");
     }
+    // NDS 硬件外设热键（不改动 KeyMap 枚举与 SET_COUNT）：Ctrl+M 按住吹麦（风车等）、Ctrl+L 合盖、Ctrl+T 切换真实 RTC
+    {
+        const bool ndsActive = (g_page == PAGE_NONE && g_core == CoreById("nds") && !g_cheatSearchMode);
+        const bool ctrlHeld  = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
+        const bool micNow = ndsActive && ctrlHeld && ((GetAsyncKeyState('M') & 0x8000) != 0);
+        if (micNow != NdsGetMicBlow()) {
+            NdsSetMicBlow(micNow);
+            if (micNow) LOGI("NDS 外设: 吹麦触发 (Ctrl+M)");
+        }
+        if (ndsActive && ctrlHeld) {
+            if (KeyEdge('L')) {
+                const bool closed = !NdsGetLidClosed();
+                NdsSetLidClosed(closed);
+                LOGI("NDS 外设: 合盖状态 ⇒ %s (Ctrl+L)", closed ? "合盖" : "开盖");
+            }
+            if (KeyEdge('T')) {
+                const bool realRtc = !NdsGetRtcUseReal();
+                NdsSetRtcConfig(realRtc, NdsGetRtcOffsetSec());
+                LOGI("NDS 外设: RTC 实时时钟 ⇒ %s (Ctrl+T)", realRtc ? "系统时间" : "固定基准");
+            }
+        }
+    }
     if (KeyAct(KA_OVERLAY)) {
         // ★ 第 131 轮：检索模式下 Esc 只退出检索，不关面板（免得一次误触把面板也关了）
         if (g_page == PAGE_HOME && !g_homeQuery.empty()) {
@@ -2485,7 +2585,7 @@ static void UiUpdate(float dtMs)
         if (KeyEdge(VK_F9) && ctrl)    ToggleRecording();      // ★ 第 240 轮：Ctrl+F9 录屏开关
     }
     if (KeyEdge(VK_F5)) {
-        if (!g_nds.savePath.empty()) g_nds.SaveWriteFile(g_nds.savePath);
+        FlushDesktopBattery(g_core, g_curRomPath, true);
         CheatGame* cg = CurCheatGame();
         if (cg && !g_cheatCfgPath.empty()) {
             int on = 0; for (auto& it : cg->items) if (it.enabled) on++;
@@ -3060,19 +3160,135 @@ static int BuildHomeRows(int top, int capacity)
     }
     return n;
 }
-// 启动一个游戏：落盘旧进度 → 载入新核 → 更新上下文（换游戏的核心动作都收敛在这里）
+// 统一桌面端电池/记忆卡存档路径与读写（覆盖 NDS/GBA/GB/SFC/NES/MD/PCE/WSC/PS1 全系列）
+static std::string DesktopBatteryPathFor(IEmulatorCore* core, const std::string& romPath)
+{
+    if (!core || romPath.empty()) return "";
+    const char* name = core->CoreName();
+    if (!name || !*name) return "";
+    const char* ext = ".sav";
+    if (!strcmp(name, "md")) ext = ".srm";
+    else if (!strcmp(name, "psx")) ext = ".mcr";
+    const size_t dot = romPath.find_last_of('.');
+    const size_t sep = romPath.find_last_of("/\\");
+    if (dot == std::string::npos || (sep != std::string::npos && dot < sep))
+        return romPath + ext;
+    return romPath.substr(0, dot) + ext;
+}
+
+static bool HasExtCI(const std::string& p, const char* ext)
+{
+    const size_t el = strlen(ext);
+    if (p.size() < el) return false;
+    for (size_t i = 0; i < el; ++i) {
+        char a = p[p.size() - el + i], b = ext[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+static bool FlushDesktopBattery(IEmulatorCore* core, const std::string& romPath, bool force)
+{
+    if (!core || romPath.empty() || !core->HasBatterySave()) return true;
+    if (core == CoreById("nds")) {
+        if (g_nds.savePath.empty()) return true;
+        if (!force && !g_nds.saveDirty) return true;
+        return g_nds.SaveWriteFile(g_nds.savePath);
+    }
+    const std::string savPath = DesktopBatteryPathFor(core, romPath);
+    if (savPath.empty()) return true;
+    if (core == CoreById("gba")) return g_gba.SaveFlushFile(savPath, force);
+    if (core == CoreById("gb"))  return g_gb.SaveFlushFile(savPath, force);
+    if (core == CoreById("sfc")) {
+        if (g_sfc.sramSize <= 0) return true;
+        const std::string sfcSav = SFC::DefaultSavPath(romPath);
+        const size_t sfcBytes = (std::min)((size_t)g_sfc.sramSize, sizeof(g_sfc.sram));
+        if (!force && yandroid::IsAllSameByte(g_sfc.sram, sfcBytes) && yandroid::IsMissingFile(sfcSav))
+            return true;
+        return g_sfc.SaveSRAM(sfcSav);
+    }
+    if (core == CoreById("nes")) {
+        if (!g_nes.hasBattery) return true;
+        if (!force && !g_nes.sramDirty) return true;
+        const bool ok = g_nes.NesSaveSramFor(romPath);
+        if (ok) g_nes.sramDirty = false;
+        return ok;
+    }
+    std::vector<u8> bytes;
+    if (!core->ExportBattery(bytes) || bytes.empty()) return true;
+    if (!force && yandroid::IsAllSameByte(bytes.data(), bytes.size()) && yandroid::IsMissingFile(savPath))
+        return true;
+    const bool ok = yandroid::WriteFixedBatteryFile(savPath, bytes.data(), bytes.size());
+    if (ok) core->ClearBatteryDirty();
+    return ok;
+}
+
+static void LoadDesktopBattery(IEmulatorCore* core, const std::string& romPath)
+{
+    if (!core || romPath.empty() || !core->HasBatterySave()) return;
+    if (core == CoreById("nds")) {
+        g_nds.savePath = DesktopBatteryPathFor(core, romPath);
+        if (!g_nds.SaveLoadFile(g_nds.savePath) && !yandroid::IsMissingFile(g_nds.savePath)) {
+            LOGW("游戏库: 存档无法读取，禁止覆盖 %s", g_nds.savePath.c_str());
+            g_nds.savePath.clear();
+        }
+        return;
+    }
+    const std::string savPath = DesktopBatteryPathFor(core, romPath);
+    if (savPath.empty()) return;
+    if (core == CoreById("gba")) {
+        g_gba.savPath = savPath;
+        if (!g_gba.SaveLoadFile(savPath) && !yandroid::IsMissingFile(savPath)) {
+            LOGW("游戏库: GBA 存档无法读取，禁止覆盖 %s", savPath.c_str());
+            g_gba.savPath.clear();
+        }
+        return;
+    }
+    if (core == CoreById("gb")) {
+        g_gb.savPath = savPath;
+        if (!g_gb.SaveLoadFile(savPath) && !yandroid::IsMissingFile(savPath)) {
+            LOGW("游戏库: GB 存档无法读取，禁止覆盖 %s", savPath.c_str());
+            g_gb.savPath.clear();
+        }
+        return;
+    }
+    // sfc / nes / md / pce / wsc 已在 LoadROM 自动载入；此处为 psx (.mcr) 及通用电池核补齐载入
+    if (core == CoreById("psx")) {
+        std::vector<u8> bytes;
+        if (yandroid::ReadBinaryFile(savPath, bytes, 1024u * 1024u) && !bytes.empty()) {
+            if (core->ImportBattery(bytes))
+                LOGI("游戏库: 已载入记忆卡 %s (%zu 字节)", savPath.c_str(), bytes.size());
+        }
+    }
+}
+
+// 启动一个游戏：落盘旧进度 → 解析容器 → 载入新核 → 挂载电池/记忆卡存档
 bool StartGame(const std::string& path)
 {
-    const char* cid = GameLibrary::CoreIdForPath(path);
-    if (!cid[0]) { LOGW("主界面: 不认识的卡带 %s", path.c_str()); return false; }
-    IEmulatorCore* c = CoreById(cid);
-    if (!c) { LOGW("主界面: 没有 %s 核", cid); return false; }
+    std::string loadPath = path;
+    std::string cid = GameLibrary::CoreIdForPath(path);
+    if (yandroid::Is7zPath(path.c_str()) || yandroid::IsZipPath(path.c_str()) ||
+        yandroid::IsCsoPath(path.c_str()) || yandroid::IsChdPath(path.c_str()) ||
+        yandroid::IsCiaPath(path.c_str()) || HasExtCI(path, ".m3u")) {
+        std::string resolvedRom, resolvedCore, resErr;
+        if (!yandroid::ResolveRomPath(path, "zipcache", resolvedRom, resolvedCore, resErr)) {
+            LOGW("主界面: 容器解析失败 %s（%s）", path.c_str(), resErr.c_str());
+            return false;
+        }
+        loadPath = resolvedRom;
+        if (!resolvedCore.empty()) cid = resolvedCore;
+    }
+    if (cid.empty()) { LOGW("主界面: 不认识的卡带 %s", path.c_str()); return false; }
+    IEmulatorCore* c = CoreById(cid.c_str());
+    if (!c) { LOGW("主界面: 没有 %s 核", cid.c_str()); return false; }
     if (g_core == CoreById("nds") && g_nds.saveDirty && !g_nds.savePath.empty()
         && !g_nds.SaveWriteFile(g_nds.savePath)) {
         LOGW("游戏库: 存档写入失败，已取消切换");
         return false;
     }
-    // 旧核先落盘（电池存档 + 自动存档），避免换游戏丢进度
+    // 旧核先落盘（电池/记忆卡存档 + 自动存档），避免换游戏丢进度
     if (g_core) {
         if (g_autoSaveOnExit && !g_curRomPath.empty()) {
             std::vector<u8> st;
@@ -3085,20 +3301,13 @@ bool StartGame(const std::string& path)
                     LOGW("游戏库: 自动存档写入失败（%s）", ap.c_str());
             }
         }
-        if (!strcmp(g_core->CoreName(), "sfc") && !g_curRomPath.empty())
-            g_sfc.SaveSRAM(SFC::DefaultSavPath(g_curRomPath));
+        FlushDesktopBattery(g_core, g_curRomPath, false);
     }
     std::string err;
-    if (!c->LoadROM(path, err)) { LOGW("主界面: 载入失败 %s（%s）", path.c_str(), err.c_str()); return false; }
+    if (!c->LoadROM(loadPath, err)) { LOGW("主界面: 载入失败 %s（%s）", loadPath.c_str(), err.c_str()); return false; }
     g_rewind.Clear();
     c->Reset();
-    if (c == CoreById("nds")) {
-        g_nds.savePath = path.substr(0, path.find_last_of('.')) + ".sav";
-        if (!g_nds.SaveLoadFile(g_nds.savePath) && !yandroid::IsMissingFile(g_nds.savePath)) {
-            LOGW("游戏库: 存档无法读取，禁止覆盖 %s", g_nds.savePath.c_str());
-            g_nds.savePath.clear();
-        }
-    }
+    LoadDesktopBattery(c, path);
     g_coverTried = false;
     g_core = c;
     if (g_artEnabled || g_artRaisedScale) ApplyLibraryArtwork();
@@ -3110,7 +3319,7 @@ bool StartGame(const std::string& path)
     const auto launched = std::find(g_homeView.begin(), g_homeView.end(), ix);
     if (launched != g_homeView.end()) g_homeSel = (int)(launched - g_homeView.begin());
     if (ix >= 0 && ix < g_lib.Size())
-        LOGI("主界面: 启动「%s」（核 %s，采样率 %d）", g_lib.Entries()[ix].title.c_str(), cid, g_audioRate);
+        LOGI("主界面: 启动「%s」（核 %s，采样率 %d）", g_lib.Entries()[ix].title.c_str(), cid.c_str(), g_audioRate);
     return true;
 }
 // ==================== ★ 第 135 轮：游戏内覆盖层（暂停菜单）====================
@@ -7013,21 +7222,23 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
     if (coreGba) { return RunCoreGbaCli(gbaRom, gbaExpect, gbaShot, gbaBackupName, gbaSavPath, gbaWavPath, gbaSelfTest, gbaSavNone, gbaSavSave, gbaKeysGiven, gbaKeys, gbaFrames, testFrames, gbaSavMode, cheatDat, cheatGame, cheatApplyFrame); } // R1799
     std::string err;
     if (!startInHome) {
-        // R1861 / R1864: 桌面端直读 .7z (LZMA/LZMA2/Copy/Deflate/BCJ) / .zip / .cso / .chd (v5) / GBA-VC .cia 容器
+        // R1861 / R1864: 桌面端直读 .7z / .zip / .cso / .chd (v5) / .m3u / GBA-VC .cia 容器
+        std::string resolvedCoreCli;
+        const std::string origRomPath = romPath;
         if (yandroid::Is7zPath(romPath.c_str()) || yandroid::IsZipPath(romPath.c_str()) ||
             yandroid::IsCsoPath(romPath.c_str()) || yandroid::IsChdPath(romPath.c_str()) ||
-            yandroid::IsCiaPath(romPath.c_str())) {
-            std::string resolvedRom, resolvedCore;
-            if (!yandroid::ResolveRomPath(romPath, ".", resolvedRom, resolvedCore, err)) {
+            yandroid::IsCiaPath(romPath.c_str()) || HasExtCI(romPath, ".m3u")) {
+            std::string resolvedRom;
+            if (!yandroid::ResolveRomPath(romPath, ".", resolvedRom, resolvedCoreCli, err)) {
                 ReportError("解压/解析容器失败", err.c_str(),
                             "确认压缩包未加密且内含受支持的卡带 ROM", !testMode);
                 return 1;
             }
-            LOGI("容器直读: %s -> %s (核心=%s)", romPath.c_str(), resolvedRom.c_str(), resolvedCore.c_str());
+            LOGI("容器直读: %s -> %s (核心=%s)", romPath.c_str(), resolvedRom.c_str(), resolvedCoreCli.c_str());
             romPath = resolvedRom;
         }
-        // ★ 第 97 轮：按扩展名路由到统一接口（.gba/.gb/.nes/.md 也能进窗口；未识别回退 NDS 默认 ROM）
-        g_core = CreateCoreForPath(romPath);
+        g_core = !resolvedCoreCli.empty() ? CoreById(resolvedCoreCli.c_str()) : nullptr;
+        if (!g_core) g_core = CreateCoreForPath(romPath);
         if (!g_core) { g_core = CoreById("nds"); }
         g_audioRate = g_core->SampleRate();
         if (!g_core->LoadROM(romPath, err)) {
@@ -7036,6 +7247,7 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
             return 1;
         }
         g_core->Reset();
+        if (g_core != CoreById("nds") && !savNone) LoadDesktopBattery(g_core, origRomPath);
         // ★ 第 261 轮：--state-check —— 用当前核校验一个存档文件能不能读回（跨端/跨版本兼容检查）
         if (!stateCheckPath.empty()) {
             FILE* f = FileOpenUTF8(stateCheckPath.c_str(), "rb");
@@ -7950,6 +8162,7 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
                              WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, winX, winY,
                              winW, winH, nullptr, nullptr,
                              wc.hInstance, nullptr);
+    DragAcceptFiles(g_hwnd, TRUE);
     // ★ 第 231 轮：无边框状态随 window.json 还原（样式必须在第一次显示前设好，否则会闪一下边框）
     g_borderless = (!g_secondary && winCfg.valid && winCfg.borderless != 0);   // ★ 第 257 轮
     if (g_borderless) { ApplyWindowStyle(false, true); LOGI("窗口: 无边框模式（window.json）"); }
@@ -8219,9 +8432,11 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
                 LOGI("连拍: 帧 %lld → %s（%s）", (long long)g_framesDrawn, bp, okb ? "OK" : "失败");
             }
             AudioFeed();                       // ★ 第 61 轮：把本帧产生的音频喂给 waveOut
-            // ★ 第 66 轮：存档周期性落盘（窗口模式每 ~20 秒检查一次；NDS 核专属）
+            // 全核电池/记忆卡周期性落盘（窗口模式每 ~10 秒检查一次脏状态）
             { static int savTick = 0;
-              if (g_core == CoreById("nds") && !savNone && g_nds.saveDirty && (++savTick % 1200) == 0) g_nds.SaveWriteFile(g_nds.savePath); }
+              if (g_core && !savNone && (++savTick % 600) == 0) {
+                  FlushDesktopBattery(g_core, g_curRomPath, false);
+              } }
         } else {
             Sleep(1);
         }
@@ -8277,8 +8492,10 @@ else if (w == L"--touch-map-exam") { touchMapExam = true; }   // ★ 第 228 轮
             else    LOGW("外壳: 退出自动存档写盘失败（%s）", ap.c_str());
         }
     }
-    // ★ 第 66 轮：窗口模式退出时落盘存档
-    if (!savNone && !g_nds.savePath.empty() && (g_nds.saveDirty || savSave)) g_nds.SaveWriteFile(g_nds.savePath);
+    // 窗口模式退出时统一落盘当前活动核的电池/记忆卡存档
+    if (!savNone && g_core) {
+        FlushDesktopBattery(g_core, g_curRomPath, savSave);
+    }
     if (memReport) PrintMemReport();   // ★ 第 143 轮：退出时打印内存报告
     LOGI("统计: 帧=%lld fps=%.1f 掉帧=%d 仿真均值=%.2fms 峰值=%.2fms",
          g_framesDrawn, (double)g_fps, g_dropFrames,

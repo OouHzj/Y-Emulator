@@ -192,7 +192,7 @@ RESOURCE_RC = "src/ui/app.rc"
 INCLUDE_DIRS = ["src", "src/core", "src/core/md_m68k_cpu"]
 
 WINDOWS_DEFS = ["-municode"]
-WINDOWS_LIBS = ["-lgdi32", "-lgdiplus", "-lole32", "-lcomdlg32", "-luser32", "-lwinmm", "-static", "-static-libgcc", "-static-libstdc++"]
+WINDOWS_LIBS = ["-lgdi32", "-lgdiplus", "-lole32", "-lcomdlg32", "-lshell32", "-luser32", "-lwinmm", "-static", "-static-libgcc", "-static-libstdc++"]
 COMMON_FLAGS = ["-O2", "-std=c++20", "-fdiagnostics-color=never"]
 
 

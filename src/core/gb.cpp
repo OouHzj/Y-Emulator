@@ -65,15 +65,18 @@ bool GB::LoadROM(const std::string& path, std::string& err)
     LOGI("GB ROM: %s 大小=%zu 标题「%s」类型=0x%02X(MBC%d) ROM区=%d RAM区=%d %s 头校验%s",
          path.c_str(), rom.size(), title.c_str(), type, mbc, romBanks, ramBanks, cgb ? "CGB" : "DMG",
          sum == rom[0x14D] ? "OK" : "不符（仍继续）");
+    memset(eram, 0, sizeof(eram));
+    savDirty = false;
     Reset();
     return true;
 }
 
 void GB::Reset()
 {
-    memset(vram, 0, sizeof(vram)); memset(eram, 0, sizeof(eram));
+    memset(vram, 0, sizeof(vram));
     memset(wram, 0, sizeof(wram)); memset(oam, 0, sizeof(oam));
     memset(io, 0, sizeof(io)); memset(hram, 0, sizeof(hram));
+    io[0x55] = 0xFFu;                         // CGB HDMA5 空闲读回 0xFF
     ie = 0; iff = 0xE1;                       // IF 高 3 位恒 1（Pan Docs）
     a = cgb ? 0x11 : 0x01; f = 0xB0; b = 0x00; c = 0x13; d = 0x00; e = 0xD8; h = 0x01; l = 0x4D;
     sp = 0xFFFE; pc = 0x100;
@@ -141,7 +144,7 @@ u8 GB::IoRd(u8 off)
         case 0x4B: return wx;
         case 0x4D: return cgb ? (u8)(io[0x4D] | 0x7Eu) : 0xFFu; // R1867: CGB KEY1 速度寄存器
         case 0x4F: return (u8)(0xFE | vramHi);                  // VBK（bit0 = bank）
-        case 0x55: return cgb ? 0xFF : 0xFF;               // R1855: HDMA5 空闲读回 0xFF
+        case 0x55: return cgb ? io[0x55] : 0xFFu;               // CGB HDMA5: bit7=1 空闲, bit7=0 剩余块数-1
         case 0x68: return (u8)(0x40 | (bgPalIdx & 0x3F) | (bgPalIdx & 0x80));
         case 0x69: return bgPalRam[bgPalIdx & 0x3F];
         case 0x6A: return (u8)(0x40 | (obPalIdx & 0x3F) | (obPalIdx & 0x80));
@@ -187,19 +190,39 @@ void GB::IoWr(u8 off, u8 v)
         case 0x4B: wx = v; break;
         case 0x4D: if (cgb) io[0x4D] = (u8)((io[0x4D] & 0x80u) | (v & 0x01u)); break; // R1867: CGB KEY1 准备双速切换
         case 0x4F: vramHi = v & 1; break;                   // VBK：VRAM bank
-        case 0x55: {                                        // R1855: CGB GDMA/HDMA 传输（$FF51-$FF54 源/目的 → VRAM）
-            io[0x55] = 0xFF;
-            if (cgb) {
-                const u16 src = (u16)(((u16)io[0x51] << 8) | (io[0x52] & 0xF0));
-                const u16 dst = (u16)((((u16)(io[0x53] & 0x1F)) << 8) | (io[0x54] & 0xF0));
-                const int len = ((int)(v & 0x7F) + 1) * 16;
+        case 0x55: {                                        // CGB GDMA / 逐行 HDMA ($FF51-$FF55) 与中止语义
+            if (!cgb) { io[0x55] = 0xFFu; break; }
+            auto copyBlocks = [&](int blocks) {
+                u16 src = (u16)(((u16)io[0x51] << 8) | (io[0x52] & 0xF0u));
+                u16 dst = (u16)((((u16)(io[0x53] & 0x1Fu)) << 8) | (io[0x54] & 0xF0u));
+                const int len = blocks * 16;
                 for (int i = 0; i < len; i++) {
                     vram[(u32)vramHi * 0x2000u + ((dst + (u16)i) & 0x1FFFu)] = Rd((u16)(src + (u16)i));
                 }
-                const u16 nsrc = (u16)(src + (u16)len);
-                const u16 ndst = (u16)(dst + (u16)len);
-                io[0x51] = (u8)(nsrc >> 8); io[0x52] = (u8)(nsrc & 0xF0);
-                io[0x53] = (u8)((ndst >> 8) & 0x1F); io[0x54] = (u8)(ndst & 0xF0);
+                src = (u16)(src + (u16)len);
+                dst = (u16)(dst + (u16)len);
+                io[0x51] = (u8)(src >> 8); io[0x52] = (u8)(src & 0xF0u);
+                io[0x53] = (u8)((dst >> 8) & 0x1Fu); io[0x54] = (u8)(dst & 0xF0u);
+                return dst;
+            };
+            if (!(v & 0x80u)) {
+                if (!(io[0x55] & 0x80u)) {
+                    // 进行中的 HDMA 写 bit7=0 ⇒ 中止传输，不拷贝
+                    io[0x55] |= 0x80u;
+                } else {
+                    // GDMA：立即拷贝全部块
+                    copyBlocks((int)(v & 0x7Fu) + 1);
+                    io[0x55] = 0xFFu;
+                }
+            } else {
+                // 启动逐行 HDMA；剩余块数 - 1 存入 io[0x55] 低 7 位
+                io[0x55] = (u8)(v & 0x7Fu);
+                if (!(lcdc & 0x80u)) {
+                    // LCD 关闭时启动 HDMA 按 Pan Docs 立即传 1 块
+                    const u16 ndst = copyBlocks(1);
+                    if ((io[0x55] & 0x7Fu) == 0 || ndst >= 0x2000u) io[0x55] = 0xFFu;
+                    else io[0x55] = (u8)((io[0x55] & 0x7Fu) - 1u);
+                }
             }
             break;
         }
@@ -225,13 +248,15 @@ void GB::IoWr(u8 off, u8 v)
 
 static inline void GbRefreshRtcLatch(GB& g)
 {
-    const u32 sec = (u32)(g.rtcT >> 22);   // 4194304 == 1<<22
+    const u64 sec = g.rtcT >> 22;   // 4194304 == 1<<22
     g.rtcLatch[0] = (u8)(sec % 60u);
     g.rtcLatch[1] = (u8)((sec / 60u) % 60u);
     g.rtcLatch[2] = (u8)((sec / 3600u) % 24u);
-    const u16 day = (u16)((sec / 86400u) & 0x1FFu);
+    const u64 days = sec / 86400u;
+    const u16 day = (u16)(days & 0x1FFu);
+    const u8 carry = (days >= 512u) ? 0x80u : 0u;
     g.rtcLatch[3] = (u8)(day & 0xFFu);
-    g.rtcLatch[4] = (u8)((day >> 8) & 1u);
+    g.rtcLatch[4] = (u8)((g.rtcLatch[4] & 0xC0u) | carry | ((day >> 8) & 1u));
 }
 
 u8 GB::Rd(u16 a)
@@ -240,16 +265,18 @@ u8 GB::Rd(u16 a)
     if (a < 0x8000) return romN[a - 0x4000];
     if (a < 0xA000) return vram[(u32)vramHi * 0x2000u + (a - 0x8000)];
     if (a < 0xC000) {
-        if (mbc == 3 && ramBank >= 8) {                     // ★ RTC 寄存器读（latch 后的值）
+        if (mbc == 3 && ramBank >= 8) {                     // RTC 寄存器读（严格限定 8..12 防越界）
             static const u8 kRtcMask[5] = {0x3F, 0x3F, 0x1F, 0xFF, 0xC1};
             int n = ramBank - 8;
-            if (!rtcLatched) return 0xFF;
+            if (n < 0 || n >= 5 || !rtcLatched) return 0xFF;
             GbRefreshRtcLatch(*this);
             return (u8)(rtcLatch[n] & kRtcMask[n]);
         }
         if (!ramEnable) return 0xFF;
         if (mbc == 2) return (u8)(eram[(a - 0xA000) & 0x1FF] | 0xF0);   // MBC2：512x4 位
-        return eram[((u32)(ramBank & 3) * 0x2000 + (a - 0xA000)) % sizeof(eram)];
+        const u32 rb = (mbc == 1 && !mbc1Mode) ? 0u
+                     : (ramBanks > 0 ? (u32)(ramBank % ramBanks) : (u32)(ramBank & 3));
+        return eram[(rb * 0x2000u + (a - 0xA000u)) % sizeof(eram)];
     }
     if (a < 0xFE00) {
         u32 o = (a >= 0xE000) ? (u32)(a - 0xE000) : (u32)(a - 0xC000); // ★ R1790: Echo RAM 0xE000..0xFDFF 精确镜像 0xC000..0xDDFF，消除 bank7 越界
@@ -269,10 +296,13 @@ void GB::Wr(u16 a, u8 v)
     if (a < 0x8000) {                         // ---- MBC 控制区（ROM 区写入被 MBC 吃掉）----
         if (mbc == 1) {
             if (a < 0x2000) ramEnable = (v & 0x0F) == 0x0A;
-            else if (a < 0x4000) MapRomBank((u8)((v & 0x1F) ? (v & 0x1F) : 1));
-            else if (a < 0x6000) {
+            else if (a < 0x4000) {
+                const u8 lo = (u8)((v & 0x1F) ? (v & 0x1F) : 1);
+                MapRomBank((u16)(((ramBank & 3u) << 5) | lo));
+            } else if (a < 0x6000) {
                 ramBank = v & 3;
-                if (!mbc1Mode) MapRomBank((u8)((romBank & 0x1F) | ((v & 3) << 5)));
+                const u8 lo = (u8)((romBank & 0x1F) ? (romBank & 0x1F) : 1);
+                MapRomBank((u16)(((ramBank & 3u) << 5) | lo));
             } else mbc1Mode = (v & 1) != 0;
         } else if (mbc == 2) {                                 // ★ R1790: MBC2（地址 bit8=0 开关 RAM，bit8=1 切 4 位 ROM bank）
             if (a < 0x4000) {
@@ -300,10 +330,36 @@ void GB::Wr(u16 a, u8 v)
     if (a < 0xA000) { vram[(u32)vramHi * 0x2000u + (a - 0x8000)] = v; return; }
     if (a < 0xC000) {
         if (!ramEnable) return;
-        if (mbc == 3 && ramBank >= 8) return;               // RTC 寄存器写（真实可写；本核心由 T 推导 ⇒ 忽略）
+        if (mbc == 3 && ramBank >= 8) {                     // MBC3 RTC 寄存器写入（S/M/H/DL/DH、Halt、Carry）
+            const int n = ramBank - 8;
+            if (n >= 0 && n < 5) {
+                u64 totalSec = rtcT >> 22;
+                u64 subT = rtcT & ((1ull << 22) - 1ull);
+                u32 sec = (u32)(totalSec % 60u);
+                u32 min = (u32)((totalSec / 60u) % 60u);
+                u32 hr  = (u32)((totalSec / 3600u) % 24u);
+                u32 day = (u32)((totalSec / 86400u) & 0x1FFu);
+                if (n == 0) { sec = (u32)(v & 0x3Fu); subT = 0; }
+                else if (n == 1) { min = (u32)(v & 0x3Fu); }
+                else if (n == 2) { hr  = (u32)(v & 0x1Fu); }
+                else if (n == 3) { day = (day & 0x100u) | (u32)v; }
+                else if (n == 4) {
+                    day = (day & 0xFFu) | (((u32)(v & 1u)) << 8);
+                    rtcLatch[4] = (u8)((v & 0xC0u) | (v & 1u));
+                }
+                const u64 newSec = (u64)day * 86400ull + (u64)hr * 3600ull + (u64)min * 60ull + (u64)sec;
+                rtcT = (newSec << 22) | subT;
+                if (rtcLatched) GbRefreshRtcLatch(*this);
+            }
+            return;
+        }
         if (mbc == 2) eram[(a - 0xA000) & 0x1FF] = (u8)(v & 0x0F);
-        else eram[((u32)(ramBank & 3) * 0x2000 + (a - 0xA000)) % sizeof(eram)] = v;
-        savDirty = true; savWrites++;                 // ★ 第 86 轮：ERAM 有写 ⇒ 落盘
+        else {
+            const u32 rb = (mbc == 1 && !mbc1Mode) ? 0u
+                         : (ramBanks > 0 ? (u32)(ramBank % ramBanks) : (u32)(ramBank & 3));
+            eram[(rb * 0x2000u + (a - 0xA000u)) % sizeof(eram)] = v;
+        }
+        savDirty = true; savWrites++;
         return;
     }
     if (a < 0xFE00) {
@@ -361,10 +417,17 @@ void GB::TickTimer(u32 t)
     const u32 lineLimit = dblSpeed ? 912u : 456u;
     const u32 hblankAt  = dblSpeed ? 504u : 252u;           // R1888: Mode 3 -> Mode 0 HBlank 渲染边沿
     snd.Tick(*this, baseT);                                 // ★ 第 85 轮：APU 随同推进（产样/帧序列/频率定时器）
-    const u64 prevSec = rtcT >> 22;
-    rtcT += baseT;
-    if (rtcLatched && (rtcT >> 22) != prevSec) {
-        GbRefreshRtcLatch(*this);
+    if (!(rtcLatch[4] & 0x40u)) {                           // MBC3 RTC Halt (bit6) 冻结计时
+        const u64 prevSec = rtcT >> 22;
+        rtcT += baseT;
+        constexpr u64 kRtc512DaysT = 512ull * 86400ull << 22;
+        if (rtcT >= kRtc512DaysT) {
+            rtcT -= kRtc512DaysT;
+            rtcLatch[4] |= 0x80u;
+        }
+        if (rtcLatched && (rtcT >> 22) != prevSec) {
+            GbRefreshRtcLatch(*this);
+        }
     }
     // R1822/R1888: 解析式批量推进 divCnt/TIMA/lineT，两阶段边沿切分（HBlank 渲染 + 换行 OAM/LYC）
     static const u8 kTimaShift[4] = { 10, 4, 6, 8 };
@@ -395,10 +458,23 @@ void GB::TickTimer(u32 t)
         rem -= step;
         const u32 prevLineT = lineT;
         lineT += step;
-        // 边沿 1：跨过 Mode 3 -> Mode 0 (HBlank) 时渲染本行并触发 HBlank STAT IRQ
+        // 边沿 1：跨过 Mode 3 -> Mode 0 (HBlank) 时渲染本行、触发 HBlank STAT IRQ 与 CGB 逐行 HDMA
         if (line < 144 && prevLineT < hblankAt && lineT >= hblankAt && (lcdc & 0x80)) {
             if (!stoped) RenderLine(line);
             if (stat & 0x08) RaiseIrq(1);
+            if (cgb && !(io[0x55] & 0x80u)) {
+                u16 src = (u16)(((u16)io[0x51] << 8) | (io[0x52] & 0xF0u));
+                u16 dst = (u16)((((u16)(io[0x53] & 0x1Fu)) << 8) | (io[0x54] & 0xF0u));
+                for (int i = 0; i < 16; i++) {
+                    vram[(u32)vramHi * 0x2000u + ((dst + (u16)i) & 0x1FFFu)] = Rd((u16)(src + (u16)i));
+                }
+                src = (u16)(src + 16u);
+                dst = (u16)(dst + 16u);
+                io[0x51] = (u8)(src >> 8); io[0x52] = (u8)(src & 0xF0u);
+                io[0x53] = (u8)((dst >> 8) & 0x1Fu); io[0x54] = (u8)(dst & 0xF0u);
+                if ((io[0x55] & 0x7Fu) == 0 || dst >= 0x2000u) io[0x55] = 0xFFu;
+                else io[0x55] = (u8)((io[0x55] & 0x7Fu) - 1u);
+            }
         }
         // 边沿 2：换行（进入下一扫描线 Mode 2 OAM 或 VBlank）
         if (lineT >= lineLimit) {
@@ -441,11 +517,19 @@ void GB::RenderLine(int y)
     u16 tileData = (lcdc & 0x10) ? 0x8000 : 0x8800;
     u16 bgMap    = (lcdc & 0x08) ? 0x9C00 : 0x9800;
     u16 winMap   = (lcdc & 0x40) ? 0x9C00 : 0x9800;
-    bool winOn   = (lcdc & 0x20) && wy <= y && wx < 167;         // 窗口可见条件（wx>=167 全遮）
+    const bool dmgBgOff = !cgb && !(lcdc & 0x01u);
+    bool winOn   = !dmgBgOff && (lcdc & 0x20) && wy <= y && wx < 167;  // DMG LCDC.0=0 同时关闭 BG/Window
     u8  bgPix[160];
     bool bgNon0[160];
+    bool bgPrio[160] = {};
     for (int x = 0; x < 160; x++) {
-        u16 map; u8 tno; int ty, tx;
+        static const u16 kGray[4] = {0x7FFF, 0x56B5, 0x294A, 0x0000};
+        if (dmgBgOff) {
+            bgPix[x] = 0; bgNon0[x] = false; bgPrio[x] = false;
+            dst[x] = 0; fbC[y * 160 + x] = kGray[0];
+            continue;
+        }
+        u16 map; int ty, tx;
         bool useWin = winOn && x >= (int)wx - 7;                 // 窗口左缘 = WX-7
         if (useWin) {
             map = winMap;
@@ -459,7 +543,7 @@ void GB::RenderLine(int y)
         u16 mo = (map - 0x8000) + ((ty >> 3) << 5) + (tx >> 3);
         u8 me = vram[mo];
         u8 attr = 0;
-        if (cgb) attr = vram[0x2000u + mo];                      // ★ CGB：属性在 VRAM bank1（调色板组/翻转/优先级/bank）
+        if (cgb) attr = vram[0x2000u + mo];                      // CGB 属性在 VRAM bank1
         s8 ti8; u16 taddr;
         if (lcdc & 0x10) { taddr = (u16)(0x8000 + (u16)me * 16); }
         else { ti8 = (s8)me; taddr = (u16)(0x9000 + ti8 * 16); }
@@ -473,8 +557,8 @@ void GB::RenderLine(int y)
         u8 ci = (u8)((((lo >> bit) & 1) | (((hi >> bit) & 1) << 1)));
         bgPix[x] = (u8)((bgp >> (ci * 2)) & 3);
         bgNon0[x] = ci != 0;
+        bgPrio[x] = cgb && ((attr & 0x80u) != 0);           // CGB BG-to-OAM 优先位
         dst[x] = bgPix[x];
-        static const u16 kGray[4] = {0x7FFF, 0x56B5, 0x294A, 0x0000};
         fbC[y * 160 + x] = cgb ? CgbCol(bgPalRam, attr & 7, ci) : kGray[bgPix[x]];
     }
     if (winOn) winLine++;
@@ -498,7 +582,8 @@ void GB::RenderLine(int y)
             if (at & 0x40) row = h - 1 - row;                    // Y 翻转
             u8 tsel = (u8)((lcdc & 0x04) ? ((t & 0xFE) + (row >= 8 ? 1 : 0)) : t);
             int inRow = row & 7;
-            u16 to = tsel * 16 + inRow * 2;
+            u16 to = (u16)(tsel * 16 + inRow * 2);
+            if (cgb && (at & 0x08u)) to = (u16)(to + 0x2000u);   // CGB OBJ VRAM Bank 1
             u8 lo = vram[to], hi = vram[to + 1];
             for (int px = 0; px < 8; px++) {
                 int x = (int)ox - 8 + px;
@@ -508,21 +593,23 @@ void GB::RenderLine(int y)
                 int bit = 7 - col;
                 u8 ci = (u8)((((lo >> bit) & 1) | (((hi >> bit) & 1) << 1)));
                 if (!ci) continue;
-                // DMG 优先级：小 X 胜；同 X 小 OAM 序胜（先到者占位 ⇒ 后到不覆盖）
-                if (spriteHere[x] && ox >= spriteX[x]) continue;
+                // CGB 默认按 OAM 下标小者优先；DMG 按小 X 优先（同 X 小 OAM 下标优先）
+                if (spriteHere[x] && (cgb || ox >= spriteX[x])) continue;
                 spriteHere[x] = true;
                 objCi[x] = ci;
-                objPalOfs[x] = (u8)(at & 7);                 // CGB：attr2 bits0-2 = 调色板组
+                objPalOfs[x] = (u8)(at & 7);
                 spriteCol[x] = (u8)(((at & 0x10) ? obp1 : obp0) >> (ci * 2) & 3);
                 spriteX[x] = ox;
-                spritePrio[x] = (at & 0x80) != 0;                // OBJ 优先级位 = 0 盖 BG
+                spritePrio[x] = (at & 0x80) != 0;
             }
         }
         for (int x = 0; x < 160; x++) {
             if (!spriteHere[x]) continue;
-            if (spritePrio[x] && bgNon0[x]) continue;            // bit7=1 且 BG 色非 0 ⇒ BG 在上
+            // CGB LCDC.0=0 时 OBJ 始终压过 BG；否则 BG 色非 0 且 (OBJ.bit7 || BG.attr.bit7) 时 BG 在上
+            const bool bgWins = (lcdc & 0x01u) && bgNon0[x] && (spritePrio[x] || bgPrio[x]);
+            if (bgWins) continue;
             dst[x] = spriteCol[x];
-            {   // OBJ 真彩：CGB 模式取 attr2 bits0-2 的调色板组；DMG 用灰度档换算
+            {
                 static const u16 kGray[4] = {0x7FFF, 0x56B5, 0x294A, 0x0000};
                 fbC[y * 160 + x] = cgb ? CgbCol(obPalRam, objPalOfs[x], objCi[x]) : kGray[spriteCol[x]];
             }

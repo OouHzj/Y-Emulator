@@ -57,16 +57,23 @@ struct Psx {
         if (mask & 0x0800) padHi &= (u16)~(1u << 2);   // L1
     }
     u8 JoyDataRd() {
-        switch (joyStep) {
-        case 0: joyStep++; return 0xFF;
-        case 1: joyStep++; return 0x41;                // 数字手柄 ID 低
-        case 2: joyStep++; return 0x5A;                // 数字手柄 ID 高
-        case 3: joyStep++; return (u8)(padLo & 0xFF);  // 按键低（低有效）
-        case 4: joyStep = 0; return (u8)(padHi & 0xFF);
-        default: joyStep = 0; return 0xFF;
-        }
+        return SioDataRd();
     }
-    void JoyDataWr(u8 v) { joyStep = (v == 0x01) ? 0 : 0; }   // 从填充字节开始
+    void JoyDataWr(u8 v) { SioDataWr(v); }
+    u8 SioDataRd();
+    void SioDataWr(u8 v);
+    static void SioResetState();
+    static u8   ScratchRd8(u32 off);
+    static u16  ScratchRd16(u32 off);
+    static u32  ScratchRd32(u32 off);
+    static void ScratchWr8(u32 off, u8 v);
+    static void ScratchWr16(u32 off, u16 v);
+    static void ScratchWr32(u32 off, u32 v);
+    static void MemCardClear();
+    static bool MemCardDirty();
+    static void MemCardClearDirty();
+    static void MemCardExport(std::vector<u8>& out);
+    static bool MemCardImport(const std::vector<u8>& in);
     struct Timer { u32 counter = 0, mode = 0, target = 0; };
     Timer timers[3];
     u32 exceptions = 0;          // 已进入的异常次数（可观测）
@@ -98,6 +105,7 @@ struct Psx {
         dpcr = 0x07654321u; dicr = 0;
         istat = imask = 0; exceptions = 0;
         padMask = 0; padLo = padHi = 0xFFFF; joyStep = 0;
+        SioResetState();
         for (int i = 0; i < 3; i++) { timers[i].counter = timers[i].mode = timers[i].target = 0; }
     }
 
@@ -107,6 +115,7 @@ struct Psx {
 
     u32 Rd(u32 a) {
         a = PhysAddr(a);
+        if (a >= 0x1F800000u && a < 0x1F800400u) return ScratchRd32(a - 0x1F800000u);
         if (a >= 0x1F801000u && a < 0x1F802000u) return IoRd(a);   // R1007
         if (a >= 0x1FC00000u && a < 0x1FC80000u) return BiosRd32(a - 0x1FC00000u);   // R1864: 512KB BIOS ROM
         if (a < sizeof(ram)) {
@@ -120,6 +129,7 @@ struct Psx {
     static u32 BiosRd32(u32 off);
     void Wr(u32 a, u32 v) {
         a = PhysAddr(a);
+        if (a >= 0x1F800000u && a < 0x1F800400u) { ScratchWr32(a - 0x1F800000u, v); return; }
         if (a >= 0x1F801000u && a < 0x1F802000u) { IoWr(a, v); return; }   // R1007
         if (a < sizeof(ram)) {
             const u32 o = a & ~3u;
