@@ -2010,6 +2010,24 @@ static bool IsValidSlotFilename(const std::string& name)
         (EndsWithCI(name, ".sav") || EndsWithCI(name, ".png"))) {
         return true;
     }
+    // 逐游戏独立自动槽：slot_auto_<gameKey>.sav / .png（gameKey 为 1..56 位 [A-Za-z0-9_-]）
+    if (name.rfind("slot_auto_", 0) == 0 &&
+        (EndsWithCI(name, ".sav") || EndsWithCI(name, ".png")) &&
+        name.size() > 14u) {
+        const size_t keyLen = name.size() - 14u;
+        if (keyLen >= 1u && keyLen <= 56u) {
+            bool ok = true;
+            for (size_t i = 0; i < keyLen; ++i) {
+                const unsigned char c = (unsigned char)name[10u + i];
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                      (c >= '0' && c <= '9') || c == '_' || c == '-')) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) return true;
+        }
+    }
     return false;
 }
 
@@ -2060,7 +2078,7 @@ BackupEntryTarget ValidateBackupZipEntry(const std::string& entryName)
         res.safeRelPath = "saves/" + base;
         return res;
     }
-    if (dir == "battery" && EndsWithCI(base, ".sav")) {
+    if (dir == "battery" && (EndsWithCI(base, ".sav") || EndsWithCI(base, ".srm") || EndsWithCI(base, ".mcr"))) {
         res.kind = BACKUP_BATTERY;
         res.safeRelPath = "sram/" + base;
         return res;

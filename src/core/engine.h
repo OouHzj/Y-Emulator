@@ -88,9 +88,18 @@ bool LibraryRemove(const std::string& path);
 bool SaveState(std::string& out);
 bool LoadState(const std::string& in);
 
-// R1812: 电池 SRAM / Flash / EEPROM 自动加载与防强杀原子落盘（NDS/GBA/GB/NES/SFC/MD/PCE/WSC）
+// R1812: 电池 SRAM / Flash / EEPROM 自动加载与防强杀原子落盘（NDS/GBA/GB/NES/SFC/MD/PCE/WSC/PS1）
+enum SaveResult {
+    SAVE_OK = 0,
+    SAVE_UNCHANGED = 1,
+    SAVE_UNAVAILABLE = 2,
+    SAVE_SKIPPED_BLANK = 3,
+    SAVE_WRITE_FAILED = 4,
+    SAVE_CORRUPT_SOURCE = 5,
+};
 bool HasBattery();
 bool LoadBatteryFile(const std::string& savPath);
+SaveResult FlushBatteryFileEx(const std::string& savPath, bool force = false);
 bool FlushBatteryFile(const std::string& savPath, bool force = false);
 
 // R1839: NDS 旗舰硬件外设（合盖休眠、零权限软件模拟吹麦、RTC 自定义偏移）

@@ -193,6 +193,21 @@ int64_t NowMonoUs()
         .count();
 }
 
+// 必须在持有 g_coreMtx 时调用：统一区分落盘成功/未变更/写入失败/损坏拒覆，避免静默吞错
+yeng::SaveResult FlushBatteryLocked(const char* scene, bool force)
+{
+    if (g_batteryPath.empty()) return yeng::SAVE_UNAVAILABLE;
+    const yeng::SaveResult res = yeng::FlushBatteryFileEx(g_batteryPath, force);
+    if (res == yeng::SAVE_OK) {
+        LOGI("[%s] 电池存档已原子落盘: %s", scene, g_batteryPath.c_str());
+    } else if (res == yeng::SAVE_WRITE_FAILED) {
+        LOGE("[%s] 电池存档写入失败(保留脏标志等待重试): %s", scene, g_batteryPath.c_str());
+    } else if (res == yeng::SAVE_CORRUPT_SOURCE) {
+        LOGE("[%s] 电池存档源文件异常(已拒绝覆盖以保护旧档): %s", scene, g_batteryPath.c_str());
+    }
+    return res;
+}
+
 void StopThreadLocked()
 {
     g_running.store(false);
@@ -648,9 +663,7 @@ void RenderLoop()
                     g_batteryTick += 1;
                     if (g_batteryTick >= 300 && !g_batteryPath.empty()) {
                         g_batteryTick = 0;
-                        if (yeng::FlushBatteryFile(g_batteryPath, false)) {
-                            LOGI("电池存档周期原子落盘: %s", g_batteryPath.c_str());
-                        }
+                        FlushBatteryLocked("periodic", false);
                     }
                     if (useAAudio) {
                         audioSr = yeng::SampleRate();
@@ -798,9 +811,7 @@ void RenderLoop()
                     g_batteryTick += n;
                     if (g_batteryTick >= 300 && !g_batteryPath.empty()) {
                         g_batteryTick = 0;
-                        if (yeng::FlushBatteryFile(g_batteryPath, false)) {
-                            LOGI("电池存档周期原子落盘: %s", g_batteryPath.c_str());
-                        }
+                        FlushBatteryLocked("periodic", false);
                     }
                 }
                 if (useAAudio) {
@@ -942,7 +953,7 @@ Java_ou_zz_hsh_YActivity_nativeStart(JNIEnv* env, jclass, jstring romPath)
         hdHistory.reset();
         ndshd::LoadPack("");
         if (!g_batteryPath.empty()) {
-            yeng::FlushBatteryFile(g_batteryPath, false);
+            FlushBatteryLocked("switch", false);
         }
         g_batteryPath.clear();
         g_batteryTick = 0;
@@ -1089,9 +1100,7 @@ Java_ou_zz_hsh_YActivity_nativeStop(JNIEnv*, jclass)
     }
     std::lock_guard<std::mutex> lk(g_coreMtx);
     if (!g_batteryPath.empty()) {
-        if (yeng::FlushBatteryFile(g_batteryPath, false)) {
-            LOGI("退出前电池存档已原子落盘: %s", g_batteryPath.c_str());
-        }
+        FlushBatteryLocked("stop", false);
         g_batteryPath.clear();
     }
     ++g_hdRomSession;
@@ -1114,9 +1123,7 @@ Java_ou_zz_hsh_YActivity_nativeSetPaused(JNIEnv*, jclass, jboolean on)
         g_aaudio.Flush();
         std::lock_guard<std::mutex> lk(g_coreMtx);
         if (!g_batteryPath.empty()) {
-            if (yeng::FlushBatteryFile(g_batteryPath, false)) {
-                LOGI("退后台电池存档已原子落盘: %s", g_batteryPath.c_str());
-            }
+            FlushBatteryLocked("pause", false);
         }
     }
     LOGI("paused -> %d", (int)p);
@@ -1126,8 +1133,14 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_ou_zz_hsh_YActivity_nativeFlushBattery(JNIEnv*, jclass)
 {
     std::lock_guard<std::mutex> lk(g_coreMtx);
-    if (g_batteryPath.empty()) return JNI_FALSE;
-    return yeng::FlushBatteryFile(g_batteryPath, true) ? JNI_TRUE : JNI_FALSE;
+    return FlushBatteryLocked("manual", true) == yeng::SAVE_OK ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_ou_zz_hsh_YActivity_nativeFlushBatteryStatus(JNIEnv*, jclass)
+{
+    std::lock_guard<std::mutex> lk(g_coreMtx);
+    return (jint)FlushBatteryLocked("manual-status", true);
 }
 
 extern "C" JNIEXPORT void JNICALL

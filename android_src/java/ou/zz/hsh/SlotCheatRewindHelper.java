@@ -559,22 +559,13 @@ final class SlotCheatRewindHelper {
         byte[] autoBuf = new byte[need];
         final int got = nativeSaveState(autoBuf);
         if (got <= 0) return false;
-        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
-        try {
-            FileOutputStream fo = new FileOutputStream(tmp);
-            fo.write(autoBuf, 0, got);
-            fo.flush();
-            fo.close();
-            if (dst.exists()) dst.delete();
-            if (!tmp.renameTo(dst)) return false;
-            saveThumbToFile(thumbDst);
-            Log.i("YCore", "存档：" + label + " 写入 " + got + " 字节");
-            return true;
-        } catch (Throwable e) {
-            Log.i("YCore", "存档：" + label + " 写盘失败 " + e);
-            try { tmp.delete(); } catch (Throwable ignored) { }
+        if (!BackupRestoreHelper.atomicWriteBytes(dst, autoBuf, got)) {
+            Log.i("YCore", "存档：" + label + " 原子写盘失败");
             return false;
         }
+        saveThumbToFile(thumbDst);
+        Log.i("YCore", "存档：" + label + " 写入 " + got + " 字节");
+        return true;
     }
 
     private boolean loadFromFile(File src, String undoLabel) {
@@ -599,7 +590,7 @@ final class SlotCheatRewindHelper {
         }
     }
 
-    // 存到第 i 槽：先问大小、再分配、再写盘、最后存缩略图
+    // 存到第 i 槽：先问大小、再分配、再原子写盘、最后原子写缩略图
     private boolean saveToSlot(int i) {
         final int need = nativeSaveSize();
         if (need <= 0) {
@@ -612,17 +603,13 @@ final class SlotCheatRewindHelper {
             Log.i("YCore", "存档：SaveState 失败");
             return false;
         }
-        try {
-            FileOutputStream fo = new FileOutputStream(slotFile(i));
-            fo.write(buf, 0, got);
-            fo.close();
-            saveThumb(i);
-            Log.i("YCore", "存档：槽 " + i + " 写入 " + got + " 字节");
-            return true;
-        } catch (Throwable t) {
-            Log.i("YCore", "存档：写盘失败 " + t);
+        if (!BackupRestoreHelper.atomicWriteBytes(slotFile(i), buf, got)) {
+            Log.i("YCore", "存档：槽 " + i + " 原子写盘失败");
             return false;
         }
+        saveThumb(i);
+        Log.i("YCore", "存档：槽 " + i + " 写入 " + got + " 字节");
+        return true;
     }
 
     private boolean loadFromSlot(int i) {
@@ -665,12 +652,24 @@ final class SlotCheatRewindHelper {
             argb[k] = 0xFF000000 | (r << 16) | (g << 8) | b;
         }
         bmp.setPixels(argb, 0, THUMB_W, 0, 0, THUMB_W, THUMB_H);
+        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp." + System.nanoTime());
+        FileOutputStream fo = null;
         try {
-            FileOutputStream fo = new FileOutputStream(dst);
+            fo = new FileOutputStream(tmp);
             bmp.compress(Bitmap.CompressFormat.PNG, 90, fo);
+            fo.flush();
+            try { fo.getFD().sync(); } catch (Throwable ignored) { }
             fo.close();
+            fo = null;
+            if (!BackupRestoreHelper.atomicReplace(tmp, dst)) {
+                try { tmp.delete(); } catch (Throwable ignored) { }
+            }
         } catch (Throwable ignored) {
+            try { tmp.delete(); } catch (Throwable ignored2) { }
         } finally {
+            if (fo != null) {
+                try { fo.close(); } catch (Throwable ignored) { }
+            }
             bmp.recycle();
         }
     }

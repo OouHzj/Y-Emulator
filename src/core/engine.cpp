@@ -378,27 +378,33 @@ bool LoadBatteryFile(const std::string& savPath)
     return true;
 }
 
-bool FlushBatteryFile(const std::string& savPath, bool force)
+SaveResult FlushBatteryFileEx(const std::string& savPath, bool force)
 {
-    if (!g_core || !g_core->HasBatterySave() || savPath.empty()) return false;
+    if (!g_core || !g_core->HasBatterySave() || savPath.empty()) return SAVE_UNAVAILABLE;
     std::vector<u8> cur;
-    if (!g_core->ExportBattery(cur) || cur.empty()) return false;
+    if (!g_core->ExportBattery(cur) || cur.empty()) return SAVE_UNAVAILABLE;
     const bool hasBaseline = g_battBaselinePath == savPath;
     if (!hasBaseline) {
-        // A failed import must not let a later autosave replace an unreadable file.
-        if (yandroid::IsAllSameByte(cur.data(), cur.size()) || !yandroid::IsMissingFile(savPath)) return false;
+        // A failed import must not let a later autosave replace an unreadable existing file.
+        if (!yandroid::IsMissingFile(savPath)) return SAVE_CORRUPT_SOURCE;
+        if (yandroid::IsAllSameByte(cur.data(), cur.size())) return SAVE_SKIPPED_BLANK;
     }
     const uint64_t h = yandroid::BatteryHash64(cur.data(), cur.size());
     if (!force && hasBaseline && h == g_lastBattHash) {
-        return false;
+        return SAVE_UNCHANGED;
     }
     if (!yandroid::WriteFixedBatteryFile(savPath, cur.data(), cur.size())) {
-        return false;
+        return SAVE_WRITE_FAILED;
     }
     g_lastBattHash = h;
     g_battBaselinePath = savPath;
     g_core->ClearBatteryDirty();
-    return true;
+    return SAVE_OK;
+}
+
+bool FlushBatteryFile(const std::string& savPath, bool force)
+{
+    return FlushBatteryFileEx(savPath, force) == SAVE_OK;
 }
 
 // R1217: 金手指转发
@@ -509,9 +515,8 @@ int SelfCheck(std::string& report)
     report.clear();
 // R1314: 改用唯一数据源（R1306 漏了这里 —— 自检一直只覆盖 16 核）
     static const char* const* kIds = kAllCoreIds;
-    static const int kIdsCount = kAllCoreCount;
-
     const int nCores = kAllCoreCount;   // R1314: 不能用 sizeof(指针)
+    const bool gameActive = (g_core != nullptr);
     int pass = 0, fail = 0;
 
     char buf[256];
@@ -522,7 +527,7 @@ int SelfCheck(std::string& report)
             std::snprintf(buf, sizeof(buf), "FAIL %s: CoreById 返回空\n", id);
             report += buf; fail++; continue;
         }
-        // 尺寸与屏
+        // 尺寸与屏（只读契约校验，任何时候都安全）
         const int w = core->ScreenWidth(), hgt = core->ScreenHeight();
         const int sc = core->ScreenCount();
         bool ok = (w > 0 && hgt > 0 && sc >= 1 && core->SampleRate() > 0);
@@ -535,6 +540,12 @@ int SelfCheck(std::string& report)
         if (core->GetScreen(sc) != nullptr) {
             std::snprintf(buf, sizeof(buf), "FAIL %s: GetScreen(越界) 不是 nullptr\n", id);
             report += buf; fail++; continue;
+        }
+        // 运行态保护：当前有游戏正在运行时，严禁对任何全局核心单例执行破坏性 Reset/LoadState/RunFrame
+        // （含共享 68000/静态硬件缓冲的跨核耦合风险），仅执行上述只读校验
+        if (gameActive) {
+            pass++;
+            continue;
         }
         // 存档拒绝坏数据
         bool saveOk = false;
@@ -562,7 +573,13 @@ int SelfCheck(std::string& report)
         pass++;
     }
 
-    std::snprintf(buf, sizeof(buf), "自检：%d 核通过 · %d 核失败（共 %d）\n", pass, fail, nCores);
+    if (gameActive) {
+        std::snprintf(buf, sizeof(buf),
+                      "自检（只读保护模式/active-game）：%d 核通过 · %d 核失败（共 %d；当前运行 %s，已跳过破坏性重置，返回大厅后可执行完整自检）\n",
+                      pass, fail, nCores, g_core->CoreName());
+    } else {
+        std::snprintf(buf, sizeof(buf), "自检：%d 核通过 · %d 核失败（共 %d）\n", pass, fail, nCores);
+    }
     report = std::string(buf) + report;
     return fail;
 }

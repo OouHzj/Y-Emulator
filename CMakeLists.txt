@@ -148,7 +148,17 @@ if(BUILD_TESTING)
         COMMAND ycore-cli --core md --rom "${CMAKE_CURRENT_SOURCE_DIR}/gba/hmds-mddemo.bin" --frames 60 --hash
     )
     add_test(
-        NAME sample-nds-2d-smoke
-        COMMAND ycore-cli --core nds --rom "${CMAKE_CURRENT_SOURCE_DIR}/samples/nds-2d.nds" --frames 20 --hash
+        NAME sample-nds-2d-dualscreen
+        COMMAND ycore-cli --core nds --rom "${CMAKE_CURRENT_SOURCE_DIR}/samples/nds-2d.nds" --frames 20 --hash --json
+    )
+    set_tests_properties(sample-nds-2d-dualscreen PROPERTIES
+        PASS_REGULAR_EXPRESSION "\"hash\":\"F8A625B558C62943\""
+    )
+    add_test(
+        NAME sample-nds-2d-input
+        COMMAND ycore-cli --core nds --rom "${CMAKE_CURRENT_SOURCE_DIR}/samples/nds-2d-input.nds" --frames 5 --key-at 1:1 --key-at 3:0 --hash --json
+    )
+    set_tests_properties(sample-nds-2d-input PROPERTIES
+        PASS_REGULAR_EXPRESSION "\"hash\":\"115D4869CC0B3943\""
     )
 endif()

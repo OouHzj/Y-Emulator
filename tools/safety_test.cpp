@@ -863,6 +863,85 @@ void CheckNdsHarvestMoonFixes()
           clrOfsOk && shadowMaskClean);
 }
 
+void CheckPhase1Reliability(const fs::path& tmpDir)
+{
+    std::error_code ec;
+    // 1. Android backup ZIP whitelist: per-game auto-save slots & multi-core battery extensions
+    Check("ValidateBackupZipEntry accepts per-game auto-save sav/png and legacy slots",
+          yandroid::ValidateBackupZipEntry("saves/slot_auto_nds_0123456789abcdef.sav").kind == yandroid::BACKUP_SAVES &&
+          yandroid::ValidateBackupZipEntry("saves/slot_auto_gba_abcd-12.png").kind == yandroid::BACKUP_SAVES &&
+          yandroid::ValidateBackupZipEntry("saves/slot_auto.sav").kind == yandroid::BACKUP_SAVES &&
+          yandroid::ValidateBackupZipEntry("saves/slot0.sav").kind == yandroid::BACKUP_SAVES &&
+          yandroid::ValidateBackupZipEntry("saves/slot9.png").kind == yandroid::BACKUP_SAVES);
+    Check("ValidateBackupZipEntry accepts .sav/.srm/.mcr battery files",
+          yandroid::ValidateBackupZipEntry("battery/nds_1234.sav").kind == yandroid::BACKUP_BATTERY &&
+          yandroid::ValidateBackupZipEntry("battery/psx_1234.mcr").kind == yandroid::BACKUP_BATTERY &&
+          yandroid::ValidateBackupZipEntry("battery/md_1234.srm").kind == yandroid::BACKUP_BATTERY);
+    const std::string overlongKey(60, 'a');
+    Check("ValidateBackupZipEntry rejects malformed/traversal/overlong slot names",
+          yandroid::ValidateBackupZipEntry("saves/slot_auto_.sav").kind == yandroid::BACKUP_REJECT &&
+          yandroid::ValidateBackupZipEntry("saves/slot_auto_bad..key.sav").kind == yandroid::BACKUP_REJECT &&
+          yandroid::ValidateBackupZipEntry("saves/slot_auto_bad key.sav").kind == yandroid::BACKUP_REJECT &&
+          yandroid::ValidateBackupZipEntry("saves/slot_auto_" + overlongKey + ".sav").kind == yandroid::BACKUP_REJECT &&
+          yandroid::ValidateBackupZipEntry("saves/slot_auto_ok.tmp").kind == yandroid::BACKUP_REJECT &&
+          yandroid::ValidateBackupZipEntry("saves/../evil.sav").kind == yandroid::BACKUP_REJECT);
+
+    // 2. yeng::FlushBatteryFileEx distinguishes OK / UNCHANGED / SKIPPED_BLANK / CORRUPT_SOURCE / WRITE_FAILED / UNAVAILABLE
+    yeng::Unload();
+    const auto battPath = (tmpDir / "p1_battery.sav").string();
+    Check("FlushBatteryFileEx returns SAVE_UNAVAILABLE when no core is loaded",
+          yeng::FlushBatteryFileEx(battPath, true) == yeng::SAVE_UNAVAILABLE);
+
+    std::string err;
+    Check("Load NDS fixture for FlushBatteryFileEx & live SelfCheck protection",
+          yeng::Load("nds", (samples / "nds-2d.nds").string(), err) == 0);
+    Check("FlushBatteryFileEx returns SAVE_SKIPPED_BLANK for fresh untouched flash",
+          yeng::FlushBatteryFileEx(battPath, false) == yeng::SAVE_SKIPPED_BLANK);
+    g_nds.save[0] = 0x7Au;
+    g_nds.saveDirty = true;
+    const fs::path notADir = tmpDir / "p1_regular_file";
+    WriteBytes(notADir, { 0x01 });
+    const auto unwritableSav = (notADir / "cannot_create.sav").string();
+    Check("FlushBatteryFileEx returns SAVE_WRITE_FAILED when target cannot be created",
+          yeng::FlushBatteryFileEx(unwritableSav, false) == yeng::SAVE_WRITE_FAILED && g_nds.saveDirty);
+    Check("FlushBatteryFileEx returns SAVE_OK on valid write and SAVE_UNCHANGED on repeat",
+          yeng::FlushBatteryFileEx(battPath, false) == yeng::SAVE_OK &&
+          yeng::FlushBatteryFileEx(battPath, false) == yeng::SAVE_UNCHANGED);
+    const fs::path corruptSrc = tmpDir / "p1_empty_corrupt.sav";
+    WriteBytes(corruptSrc, {});
+    Check("FlushBatteryFileEx returns SAVE_CORRUPT_SOURCE when import failed on existing corrupt file",
+          !yeng::LoadBatteryFile(corruptSrc.string()) &&
+          yeng::FlushBatteryFileEx(corruptSrc.string(), true) == yeng::SAVE_CORRUPT_SOURCE);
+
+    // 3. yeng::SelfCheck() protects active running game from Reset / global singleton corruption
+    yeng::RunFrames(5);
+    const uint64_t liveFrame = g_nds.frameCount;
+    int w1 = 0, h1 = 0;
+    const uint16_t* s1 = yeng::Screen(1, w1, h1);
+    auto fnvScreen = [](const uint16_t* p, int w, int h) -> uint64_t {
+        uint64_t hval = 1469598103934665603ULL;
+        if (!p || w <= 0 || h <= 0) return 0;
+        for (size_t i = 0; i < (size_t)w * (size_t)h; ++i) {
+            hval ^= (uint8_t)(p[i] & 0xFFu); hval *= 1099511628211ULL;
+            hval ^= (uint8_t)(p[i] >> 8);    hval *= 1099511628211ULL;
+        }
+        return hval;
+    };
+    const uint64_t beforeHash = fnvScreen(s1, w1, h1);
+    std::string rep;
+    const int bad = yeng::SelfCheck(rep);
+    int w1After = 0, h1After = 0;
+    const uint16_t* s1After = yeng::Screen(1, w1After, h1After);
+    const uint64_t afterHash = fnvScreen(s1After, w1After, h1After);
+    Check("yeng::SelfCheck protects active running core state and Screen 1 pixels",
+          bad == 0 &&
+          rep.find("active-game") != std::string::npos &&
+          g_nds.frameCount == liveFrame &&
+          w1 == 256 && h1 == 192 &&
+          beforeHash != 0 && beforeHash == afterHash);
+    yeng::Unload();
+}
+
 void CheckAudioDspEdgeCases()
 {
     yaudio::AudioDsp dsp;
@@ -1051,6 +1130,7 @@ int main()
     CheckGbaHarvestMoonFixes();
     CheckSfcHarvestMoonFixes(tmpDir);
     CheckNdsHarvestMoonFixes();
+    CheckPhase1Reliability(tmpDir);
     CheckAudioDspEdgeCases();
 
     fs::remove_all(tmpDir, ec);

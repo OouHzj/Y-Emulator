@@ -40,37 +40,40 @@ class CheckResult:
 
 
 # Bundled open-source fixture ROMs authored in-repo (samples/ and gba/).
+# Each entry lists (core, rom_path, frames, expected_hashes_per_screen, require_non_black_screen_idx).
 # Note: passing a deterministic smoke fixture proves core boot, frame execution,
 # and reproducible output on that minimal fixture; it does NOT imply broad
 # commercial game compatibility.
-BUNDLED_FIXTURES: List[Tuple[str, str, int, str]] = [
-    ("nds", "samples/nds-2d.nds", 20, "B1C3695B6C660383"),
-    ("gba", "gba/hmds-demo.gba", 20, "7959A8F99A225933"),
-    ("gb", "gba/hmds-gbtest.gb", 20, "37912181D6B3959B"),
-    ("nes", "gba/hmds-nesdemo.nes", 20, "E98CE43C1F7AEDFA"),
-    ("md", "gba/hmds-mddemo.bin", 60, "6D442A2B4DC87283"),
-    ("sfc", "gba/hmds-sfcdemo.bin", 20, "C9D2AB2D593C0383"),
-    ("pce", "gba/hmds-pcedemo.bin", 20, "199A32FE4076E9E3"),
-    ("wsc", "gba/hmds-wscdemo.wsc", 20, "BCF19EF435B8E703"),
-    ("sms", "gba/hmds-sms-draw.sms", 20, "CF96341F2E52EB83"),
-    ("msx", "gba/hmds-msx-gfx.msx", 20, "F7A983995FBB92B1"),
-    ("zx", "gba/hmds-zx-mc.rom", 20, "2557CACE79458383"),
-    ("dos", "gba/hmds-dosdemo.com", 20, "B59CAA90118F3003"),
-    ("n64", "gba/hmds-n64demo.n64", 20, "44E578596892C9E7"),
-    ("ss", "samples/ss-demo.bin", 20, "CF70D6A3267F7883"),
-    ("cps1", "samples/cps1-demo.bin", 20, "71066DE201D40383"),
-    ("cps2", "samples/cps2-demo.bin", 20, "FD8EAAF06F9F1AC3"),
-    ("neogeo", "samples/neogeo-demo.p1", 20, "8F142C338AA8EFD3"),
+BUNDLED_FIXTURES: List[Tuple[str, str, int, Tuple[str, ...], int]] = [
+    ("nds", "samples/nds-2d.nds", 20, ("B1C3695B6C660383", "F8A625B558C62943"), 1),
+    ("nds", "samples/nds-2d-layers.nds", 20, ("B1C3695B6C660383", "592CAB30A4760383"), 1),
+    ("nds", "samples/nds-2d-obj.nds", 20, ("B1C3695B6C660383", "19CFC98D44894183"), 1),
+    ("gba", "gba/hmds-demo.gba", 20, ("7959A8F99A225933",), 0),
+    ("gb", "gba/hmds-gbtest.gb", 20, ("37912181D6B3959B",), 0),
+    ("nes", "gba/hmds-nesdemo.nes", 20, ("E98CE43C1F7AEDFA",), 0),
+    ("md", "gba/hmds-mddemo.bin", 60, ("6D442A2B4DC87283",), 0),
+    ("sfc", "gba/hmds-sfcdemo.bin", 20, ("C9D2AB2D593C0383",), 0),
+    ("pce", "gba/hmds-pcedemo.bin", 20, ("199A32FE4076E9E3",), 0),
+    ("wsc", "gba/hmds-wscdemo.wsc", 20, ("BCF19EF435B8E703",), 0),
+    ("sms", "gba/hmds-sms-draw.sms", 20, ("CF96341F2E52EB83",), 0),
+    ("msx", "gba/hmds-msx-gfx.msx", 20, ("F7A983995FBB92B1",), 0),
+    ("zx", "gba/hmds-zx-mc.rom", 20, ("2557CACE79458383",), 0),
+    ("dos", "gba/hmds-dosdemo.com", 20, ("B59CAA90118F3003",), 0),
+    ("n64", "gba/hmds-n64demo.n64", 20, ("44E578596892C9E7",), 0),
+    ("ss", "samples/ss-demo.bin", 20, ("CF70D6A3267F7883",), 0),
+    ("cps1", "samples/cps1-demo.bin", 20, ("71066DE201D40383",), 0),
+    ("cps2", "samples/cps2-demo.bin", 20, ("FD8EAAF06F9F1AC3",), 0),
+    ("neogeo", "samples/neogeo-demo.p1", 20, ("8F142C338AA8EFD3",), 0),
 ]
 
 
-def run_cmd(cmd: List[str], cwd: Path = ROOT, timeout: int = 120) -> Tuple[int, str, float]:
+def run_cmd(cmd: List[str], cwd: Path = ROOT, timeout: int = 120, merge_stderr: bool = True) -> Tuple[int, str, float]:
     t0 = time.monotonic()
     proc = subprocess.run(
         cmd,
         cwd=str(cwd),
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
@@ -154,37 +157,63 @@ def main() -> int:
             details=f"ycore-safety-test not built in {cmake_dir.name}",
         ))
 
-    # 2. Bundled open-source sample fixture deterministic checks (17 cores)
+    # 2. Bundled open-source sample fixture deterministic checks (all screens verified)
     if cli_bin:
         fixture_pass = 0
         fixture_fail: List[str] = []
         fixture_dt = 0.0
-        for core, rel_rom, frames, expected_hash in BUNDLED_FIXTURES:
+        for core, rel_rom, frames, expected_hashes, req_non_black in BUNDLED_FIXTURES:
             rom_path = ROOT / rel_rom
             if not rom_path.is_file():
-                fixture_fail.append(f"{core}: missing {rel_rom}")
+                fixture_fail.append(f"{core}({rel_rom}): missing")
                 continue
-            rc, out, dt = run_cmd([str(cli_bin), "--core", core, "--rom", str(rom_path), "--frames", str(frames), "--hash"])
+            rc, out, dt = run_cmd(
+                [str(cli_bin), "--core", core, "--rom", str(rom_path), "--frames", str(frames), "--hash", "--json"],
+                merge_stderr=False,
+            )
             fixture_dt += dt
-            m = re.search(r"屏幕哈希=([0-9A-Fa-f]{16})", out)
-            got_hash = m.group(1).upper() if m else ""
-            if rc == 0 and got_hash == expected_hash:
+            try:
+                payload = json.loads(out.strip()) if rc == 0 else {}
+            except Exception as exc:
+                fixture_fail.append(f"{core}({rel_rom}): invalid json ({exc})")
+                continue
+            screens = payload.get("screens", [])
+            got_hashes = tuple(str(s.get("hash", "")).upper() for s in screens)
+            non_black_ok = (
+                req_non_black < 0
+                or (req_non_black < len(screens) and int(screens[req_non_black].get("non_black", 0)) > 0)
+            )
+            if rc == 0 and got_hashes == expected_hashes and non_black_ok:
                 fixture_pass += 1
             else:
-                fixture_fail.append(f"{core}: rc={rc} got={got_hash or 'none'} want={expected_hash}")
+                fixture_fail.append(
+                    f"{core}({Path(rel_rom).name}): rc={rc} got={got_hashes} want={expected_hashes} nb_ok={non_black_ok}"
+                )
         results.append(CheckResult(
-            suite=f"Bundled open-source fixtures ({len(BUNDLED_FIXTURES)} cores, deterministic hash)",
+            suite=f"Bundled open-source fixtures ({len(BUNDLED_FIXTURES)} ROMs / 17 cores, all-screen hash)",
             category="Clean-Clone Fixtures",
             status="PASS" if not fixture_fail else "FAIL",
             details=(
-                f"{fixture_pass}/{len(BUNDLED_FIXTURES)} exact deterministic hash matches"
+                f"{fixture_pass}/{len(BUNDLED_FIXTURES)} exact all-screen hash matches (NDS Top+Bottom verified)"
                 if not fixture_fail else "; ".join(fixture_fail[:5])
             ),
             duration_s=fixture_dt,
         ))
+
+        nds_sample_script = ROOT / "tools" / "check_nds_2d_sample.py"
+        if nds_sample_script.is_file():
+            rc_n, out_n, dt_n = run_cmd([sys.executable, str(nds_sample_script), "--cmake-dir", str(cmake_dir)])
+            last_n = out_n.strip().splitlines()[-1] if out_n.strip() else f"exit={rc_n}"
+            results.append(CheckResult(
+                suite="tools/check_nds_2d_sample.py (NDS dual-screen pixels & KEYINPUT response)",
+                category="Clean-Clone Fixtures",
+                status="PASS" if rc_n == 0 else "FAIL",
+                details=last_n,
+                duration_s=dt_n,
+            ))
     else:
         results.append(CheckResult(
-            suite=f"Bundled open-source fixtures ({len(BUNDLED_FIXTURES)} cores)",
+            suite=f"Bundled open-source fixtures ({len(BUNDLED_FIXTURES)} ROMs / 17 cores)",
             category="Clean-Clone Fixtures",
             status="SKIPPED",
             details=f"ycore-cli not built in {cmake_dir.name}",

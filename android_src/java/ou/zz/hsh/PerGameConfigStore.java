@@ -241,33 +241,8 @@ final class PerGameConfigStore {
         if (!dir.exists() && !dir.mkdirs()) return false;
         File dst = fileForKey(curKey);
         if (dst == null) return false;
-        File tmp = new File(dir, curKey + ".cfg.tmp");
-        String body = serializeProfile(cur);
-        FileOutputStream fos = null;
-        try {
-            fos = new FileOutputStream(tmp);
-            fos.write(body.getBytes(StandardCharsets.UTF_8));
-            fos.flush();
-            fos.close();
-            fos = null;
-            if (dst.exists() && !dst.delete()) {
-                Log.w("YCore", "pergame: old cfg delete failed");
-            }
-            if (!tmp.renameTo(dst)) {
-                return false;
-            }
-            return true;
-        } catch (Throwable e) {
-            Log.w("YCore", "pergame save failed: " + e);
-            return false;
-        } finally {
-            if (fos != null) {
-                try { fos.close(); } catch (Throwable ignored) { }
-            }
-            if (tmp.exists() && !dst.equals(tmp)) {
-                try { tmp.delete(); } catch (Throwable ignored) { }
-            }
-        }
+        byte[] bytes = serializeProfile(cur).getBytes(StandardCharsets.UTF_8);
+        return BackupRestoreHelper.atomicWriteBytes(dst, bytes, bytes.length);
     }
 
     boolean deleteCurrent() {

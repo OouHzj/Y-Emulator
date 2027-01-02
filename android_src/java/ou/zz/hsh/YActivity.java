@@ -130,6 +130,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
     private static native String[] nativeGetDiscLabels();
     private static native String nativeSwapDisc(int idx);
     private static native boolean nativeFlushBattery();   // R1812: 主动原子落盘电池 .sav
+    private static native int nativeFlushBatteryStatus(); // 区分 OK/UNCHANGED/WRITE_FAILED/CORRUPT_SOURCE
     private static native void nativeStop();
     private static native void nativeSetPaused(boolean on);   // R1268
     private static native void nativeSetKeys(int mask);
@@ -164,7 +165,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
             if (!loaded || inHomeMode || paused) return;
             final int min = prefs != null ? prefs.getInt("save.autoIntervalMin", 3) : 0;
             if (min <= 0) return;
-            try { nativeFlushBattery(); } catch (Throwable ignored) { }
+            flushBatteryChecked("auto-timer");
             try { scr().triggerSaveAutoSlot(); } catch (Throwable ignored) { }
             if (autoSaveHandler != null) {
                 autoSaveHandler.postDelayed(this, min * 60000L);
@@ -1957,7 +1958,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
             flushPlaySession();
             captureLiveCover(false);
             nativeSetPaused(true);
-            try { nativeFlushBattery(); } catch (Throwable ignored) { }
+            flushBatteryChecked("enter-home");
             if (perGame().effectiveAutoSaveOnPause()) {
                 try { scr().triggerSaveAutoSlot(); } catch (Throwable ignored) { }
             }
@@ -3135,6 +3136,17 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
         Log.i("YCore", "多窗口模式：" + inMultiWindow);
     }
 
+    private void flushBatteryChecked(String scene) {
+        try {
+            final int st = nativeFlushBatteryStatus();
+            if (st == 4) {
+                Log.e("YCore", "[" + scene + "] battery save write failed; dirty flag preserved for retry");
+            } else if (st == 5) {
+                Log.e("YCore", "[" + scene + "] battery save source corrupt/empty; refused overwrite to protect file");
+            }
+        } catch (Throwable ignored) { }
+    }
+
     protected void onPause() {
         super.onPause();
         if (speedBtn != null) speedBtn.removeCallbacks(fastStart);
@@ -3149,7 +3161,7 @@ public class YActivity extends Activity implements SurfaceHolder.Callback {
         stopAutoSaveTimer();
         nativeSetPaused(true);
         if (loaded && !inHomeMode) {
-            try { nativeFlushBattery(); } catch (Throwable ignored) { }
+            flushBatteryChecked("on-pause");
             if (perGame().effectiveAutoSaveOnPause()) {
                 try { scr().triggerSaveAutoSlot(); } catch (Throwable ignored) { }
             }
